@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
+from datetime import UTC, datetime
 
 import httpx
+import trafilatura
 from wmill import task
 
 from ..credentials import binding
@@ -27,7 +30,31 @@ BLOCKED = frozenset({401, 403, 429})
 
 
 def _empty(service: str, url: str, *, reason: str, status: int | None = None, cost: float | None = None) -> dict:
-    return document(url, source=service, ok=False, reason=reason, status=status, cost_usd=cost)
+    return document(url, source=service, ok=False, reason=reason, status=status, cost_usd=cost, fetched_at=_now())
+
+
+def _now() -> str:
+    """When this attempt happened, UTC: a service that reports no date still gets an honest one for our own fetch."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+_H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def _first(html: str, pattern: re.Pattern[str]) -> str | None:
+    found = pattern.search(html)
+    return re.sub(r"<[^>]+>", " ", found.group(1)).strip() or None if found else None
+
+
+def _h1(html: str) -> str | None:
+    """The first `<h1>` as text: the cheap answer for a step that has no parser of its own (see `direct`)."""
+    return _first(html, _H1)
+
+
+def _title(html: str) -> str | None:
+    """`<title>` as written — trafilatura may prefer the `<h1>`, which is not what the head says."""
+    return _first(html, _TITLE)
 
 
 @task
@@ -57,6 +84,7 @@ async def exa(url: str, *, proxy: str | None = None) -> dict:
         source="exa",
         ok=True,
         text=found.get("text"),
+        fetched_at=_now(),  # Exa answers with the text only: no markup, no head, no date
         final_url=found.get("url"),
         title=found.get("title"),
         status=response.status_code,
@@ -93,6 +121,7 @@ async def tavily(url: str, *, proxy: str | None = None) -> dict:
         source="tavily",
         ok=True,
         text=found.get("raw_content"),
+        fetched_at=_now(),  # Tavily answers with the text only: no markup, no head, no date
         final_url=found.get("url"),
         status=response.status_code,
         via="proxy" if proxy else "direct",
@@ -103,7 +132,7 @@ async def tavily(url: str, *, proxy: str | None = None) -> dict:
 @task
 async def spider(url: str, *, proxy: str | None = None, render: bool = False) -> dict:
     """`spider fetch --json`: our own stack (fingerprint, proxies, browser) — the step that survives blocks."""
-    argv = ["spider", "fetch", url, "--json", "--include", "markdown,text"]
+    argv = ["spider", "fetch", url, "--json", "--include", "markdown,text,html"]
     if render:
         argv.append("--render")
     if proxy:
@@ -121,17 +150,23 @@ async def spider(url: str, *, proxy: str | None = None, render: bool = False) ->
     if proc.returncode != 0 or page.get("error"):
         reason = "blocked" if page.get("status") in BLOCKED else f"error:{page.get('error') or proc.returncode}"
         return _empty("spider", url, reason=reason, status=page.get("status"))
-    body = page.get("markdown") or page.get("text")
+    body = page.get("text") or page.get("markdown")
     if not body:
         return _empty("spider", url, reason="empty_text", status=page.get("status"))
+    seo = page.get("seo") or {}
     return document(
         url,
         source="spider",
         ok=True,
         text=body,
+        html=page.get("html"),
+        markdown=page.get("markdown"),
+        h1=seo.get("h1"),
+        description=seo.get("meta_description"),
+        fetched_at=page.get("fetched_at"),
         final_url=page.get("final_url"),
         status=page.get("status"),
-        title=(page.get("seo") or {}).get("title"),
+        title=seo.get("title"),
         via=page.get("via"),
     )
 
@@ -151,11 +186,19 @@ async def direct(url: str, *, proxy: str | None = None) -> dict:
     body = response.text
     if not body.strip():
         return _empty("direct", url, reason="empty_text", status=response.status_code)
+    main = trafilatura.extract(body, include_comments=False, include_tables=True, favor_precision=True)
+    meta = trafilatura.extract_metadata(body, default_url=str(response.url))
     return document(
         url,
         source="direct",
         ok=True,
-        text=body,
+        text=main or body,
+        html=body,
+        markdown=trafilatura.extract(body, include_comments=False, output_format="markdown"),
+        h1=_h1(body),
+        title=_title(body) or (meta.title if meta else None),
+        description=meta.description if meta else None,
+        fetched_at=(meta.date if meta and meta.date else _now()),
         final_url=str(response.url),
         status=response.status_code,
         via="proxy" if proxy else "direct",

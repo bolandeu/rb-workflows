@@ -19,6 +19,11 @@ def document(
     source: str,
     ok: bool,
     text: str | None = None,
+    html: str | None = None,
+    markdown: str | None = None,
+    h1: str | None = None,
+    description: str | None = None,
+    fetched_at: str | None = None,
     final_url: str | None = None,
     status: int | None = None,
     title: str | None = None,
@@ -27,10 +32,13 @@ def document(
     reason: str | None = None,
     truncated: bool = False,
 ) -> dict:
-    """One page as JSON: where it came from, how much it cost, and — for a failure — why.
+    """One page as JSON: where it came from, how much it cost, when it was fetched, and — for a failure — why.
 
-    A failure is a value, not an exception: `ok: false` with a `reason` (`blocked`, `empty_text`, `error`) is what
-    lets the cascade move to the next step.
+    The body travels in three views (`text` — main text, `markdown`, `html`) plus the head a page is judged by
+    (`title`, `h1`, `description`), because the caller decides which of them it needs.
+
+        A failure is a value, not an exception: `ok: false` with a `reason` (`blocked`, `empty_text`, `error`) is what
+        lets the cascade move to the next step.
     """
     kept = (text or "")[:MAX_TEXT]
     return {
@@ -39,7 +47,12 @@ def document(
         "ok": ok,
         "status": status,
         "title": title,
+        "h1": h1,
+        "description": description,
         "text": kept,
+        "html": (html or "")[:MAX_TEXT] or None,
+        "markdown": (markdown or "")[:MAX_TEXT] or None,
+        "fetched_at": fetched_at,
         "text_sha256": hashlib.sha256(kept.encode()).hexdigest() if kept else None,
         "text_truncated": truncated or len(text or "") > len(kept),
         "source": source,

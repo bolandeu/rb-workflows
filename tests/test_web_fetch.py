@@ -160,3 +160,58 @@ def test_a_repeat_run_answers_from_the_cache_and_force_asks_the_steps_again(casc
     assert "cached" not in first and again["cached"] is True
     assert again["documents"] == first["documents"] == forced["documents"]
     assert _asked(cascade["spider"]) == ["good", "good"]  # the repeat paid nothing; the forced run asked again
+
+
+def test_a_document_carries_the_markup_the_head_and_the_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`html`, `markdown`, `h1`, `description`, `title`, `url`, `fetched_at` — every view a consumer may want."""
+    html = '<html><head><title>T</title><meta name="description" content="D"></head><body><h1>H</h1><p>text</p>'
+
+    class Answer:
+        status_code = 200
+        url = "https://a.example/x"
+        text = html
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, *_args, **_kwargs):
+            return Answer()
+
+    from rb_workflows import adapters
+
+    monkeypatch.setattr(adapters.httpx, "AsyncClient", lambda **_kwargs: Client())
+    found = asyncio.run(adapters.direct("https://a.example/x"))
+
+    assert (found["url"], found["title"], found["h1"], found["description"]) == ("https://a.example/x", "T", "H", "D")
+    assert found["html"] == html and found["markdown"] and found["fetched_at"]
+
+
+def test_the_markup_is_cut_at_the_same_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A checkpoint must not carry a megabyte: `html` and `markdown` obey `MAX_TEXT` exactly as `text` does."""
+    huge = "<html><body><h1>H</h1>" + "x" * (MAX_TEXT + 100)
+
+    class Answer:
+        status_code = 200
+        url = "https://a.example/big"
+        text = huge
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, *_args, **_kwargs):
+            return Answer()
+
+    from rb_workflows import adapters
+
+    monkeypatch.setattr(adapters.httpx, "AsyncClient", lambda **_kwargs: Client())
+    found = asyncio.run(adapters.direct("https://a.example/big"))
+
+    assert len(found["html"]) == MAX_TEXT and found["text_truncated"] is True

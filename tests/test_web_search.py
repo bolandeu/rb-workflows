@@ -700,7 +700,14 @@ async def test_the_html_of_a_page_comes_from_spider_first(monkeypatch) -> None:
     monkeypatch.setattr(flow.subprocess, "run", process)
     client = _client(monkeypatch, FakeResponse(500, {}, text="fallback"))
     found = await flow._html("https://a/1", proxy="socks5://p:1")
-    assert found == {"html": "<html>ok</html>", "title": "T", "source": "spider"}
+    assert found == {
+        "html": "<html>ok</html>",
+        "title": "T",
+        "h1": None,
+        "description": None,
+        "fetched_at": None,
+        "source": "spider",
+    }
     assert process.calls == [
         {
             "argv": [
@@ -767,7 +774,14 @@ async def test_the_direct_fetch_carries_the_user_agent_and_the_proxy(monkeypatch
     monkeypatch.setattr(flow.subprocess, "run", FakeProcess(raises=FileNotFoundError()))
     client = _client(monkeypatch, FakeResponse(200, None, text="<html>direct</html>"))
     found = await flow._html("https://a/1", proxy="socks5://p:1")
-    assert found == {"html": "<html>direct</html>", "title": None, "source": "direct"}
+    assert found == {
+        "html": "<html>direct</html>",
+        "title": None,
+        "h1": None,
+        "description": None,
+        "fetched_at": None,
+        "source": "direct",
+    }
     assert client.init == {
         "timeout": flow.TIMEOUT,
         "proxy": "socks5://p:1",
@@ -792,24 +806,37 @@ def _extract(text: str | None, seen: dict) -> object:
 
 
 async def test_the_main_text_asks_trafilatura_for_the_article(monkeypatch) -> None:
-    seen: dict = {}
-    monkeypatch.setattr(flow.trafilatura, "extract", _extract("article text", seen))
+    asked: list[dict] = []
+
+    def extract(html: str, **kwargs: object) -> str:
+        asked.append({"html": html, **kwargs})
+        return "article text"
+
+    monkeypatch.setattr(flow.trafilatura, "extract", extract)
     calls: dict = {}
 
     async def page(url: str, *, proxy: str | None = None) -> dict:
         calls.update({"url": url, "proxy": proxy})
         return {"html": "<html>h</html>", "title": "T", "source": "spider"}
 
+    monkeypatch.setattr(flow.trafilatura, "extract_metadata", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(flow, "_html", page)
     found = await flow._main_text("https://a/1", proxy="socks5://p:1")
-    assert seen == {
-        "html": "<html>h</html>",
-        "include_comments": False,
-        "include_tables": True,
-        "favor_precision": True,
-    }
+    assert asked == [
+        {"html": "<html>h</html>", "include_comments": False, "include_tables": True, "favor_precision": True},
+        {"html": "<html>h</html>", "include_comments": False, "output_format": "markdown"},
+    ]
     assert calls == {"url": "https://a/1", "proxy": "socks5://p:1"}
-    assert found == document("https://a/1", source="spider", ok=True, text="article text", title="T", via="trafilatura")
+    assert found == document(
+        "https://a/1",
+        source="spider",
+        ok=True,
+        text="article text",
+        title="T",
+        html="<html>h</html>",
+        markdown="article text",
+        via="trafilatura",
+    )
 
 
 async def test_the_main_text_is_cut_at_the_ceiling(monkeypatch) -> None:

@@ -316,7 +316,15 @@ async def _html(url: str, *, proxy: str | None) -> dict:
         )
         page = json.loads(done.stdout)
         if done.returncode == 0 and page.get("html"):
-            return {"html": page["html"], "title": (page.get("seo") or {}).get("title"), "source": "spider"}
+            seo = page.get("seo") or {}
+            return {
+                "html": page["html"],
+                "title": seo.get("title"),
+                "h1": seo.get("h1"),
+                "description": seo.get("meta_description"),
+                "fetched_at": page.get("fetched_at"),
+                "source": "spider",
+            }
     except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
         pass  # no spider, no answer, no JSON: the plain GET below is the fallback
     try:
@@ -324,7 +332,16 @@ async def _html(url: str, *, proxy: str | None) -> dict:
             response = await client.get(url, headers={"User-Agent": UA})
     except httpx.HTTPError:
         return {}
-    return {"html": response.text, "title": None, "source": "direct"} if response.status_code < 400 else {}
+    if response.status_code >= 400:
+        return {}
+    return {
+        "html": response.text,
+        "title": None,
+        "h1": None,
+        "description": None,
+        "fetched_at": None,
+        "source": "direct",
+    }
 
 
 async def _main_text_impl(url: str, *, proxy: str | None) -> dict:
@@ -336,8 +353,20 @@ async def _main_text_impl(url: str, *, proxy: str | None) -> dict:
         else None
     )
     if text:
+        html = page["html"]
+        meta = trafilatura.extract_metadata(html, default_url=url)
         return document(
-            url, source=page["source"], ok=True, text=text[:MAX_TEXT], title=page["title"], via="trafilatura"
+            url,
+            source=page["source"],
+            ok=True,
+            text=text[:MAX_TEXT],
+            html=html,
+            markdown=trafilatura.extract(html, include_comments=False, output_format="markdown"),
+            title=page.get("title") or (meta.title if meta else None),
+            h1=page.get("h1"),
+            description=page.get("description") or (meta.description if meta else None),
+            fetched_at=page.get("fetched_at") or (meta.date if meta else None),
+            via="trafilatura",
         )
     found = await adapters.spider(url, proxy=proxy)
     if found["ok"]:
