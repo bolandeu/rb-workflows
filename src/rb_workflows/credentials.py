@@ -37,17 +37,24 @@ def _from_windmill(service: str) -> tuple[str | None, str | None]:
 
 
 def _from_ninerouter(service: str, key: str | None) -> tuple[str | None, str | None]:
+    """The key 9router holds, its proxy, and its rotation when it can rotate.
+
+    9router's own verdict on a key (`status`, and so `pick`) goes stale: it tests a key once and then repeats the
+    old answer, so a key marked `invalid` may well work. The statuses are therefore not a filter here — a stored key
+    is taken as it is, and only its own answer to a real call decides whether the step moves on.
+    """
     router = importlib.import_module("rb_ninerouter")
-    if key is not None:
-        for candidate in router.bindings(service):
-            if candidate.name == key:
-                return candidate.reveal(), candidate.proxy
+    stored = router.bindings(service)
+    if key is not None:  # an explicit key is named, not rotated
+        chosen = next((candidate for candidate in stored if candidate.name == key), None)
+        return (chosen.reveal(), chosen.proxy) if chosen else (None, None)
+    if not stored:
         return None, None
-    try:
-        chosen = router.pick(service)
-    except LookupError:  # every key of that service is dead or rate-limited: no key, not a crash
-        return None, None
-    return chosen.reveal(), chosen.proxy
+    with contextlib.suppress(LookupError):  # the rotation, while 9router still sees a live key
+        rotated = router.pick(service)
+        return rotated.reveal(), rotated.proxy
+    first = next((candidate for candidate in stored if candidate.api_key), None)
+    return (first.reveal(), first.proxy) if first else (None, None)
 
 
 def _from_token_cli(service: str) -> tuple[str | None, str | None]:
