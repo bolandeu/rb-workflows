@@ -26,9 +26,13 @@ wf web-fetch --urls https://example.com --steps exa --proxy socks5://u:p@h:1080
 | --- | --- | --- |
 | `spider` | `spider fetch --json`: свой стек — фингерпринт, прокси, браузер. Первый, всегда | 0 |
 | `exa` | `POST /contents`: лучший текст для LLM. Только если spider не дал текста | `costDollars.total`, ~$0.001/страница |
+| `firecrawl` | `POST /v1/scrape`: markdown и html страницы вместе с головой (`title`, `description`) | кредиты, цена кредита — на стороне аккаунта |
+| `tavily` | `POST /extract`: `raw_content` страницы | кредиты |
+| `direct` | httpx `GET`: голый запрос, ключа не требует | 0 |
 
-`tavily` (`/extract`) и `direct` (httpx `GET`) реализованы и покрыты тестами, но в водопад по умолчанию не входят:
-включаются строкой в `ADAPTERS` или через `--steps`.
+Каждый шаг идёт по водопаду сверху вниз; `--steps` сужает набор. Прокси, который сервис отверг (`blocked`, `timeout`,
+`http:*`, `error:*`), шаг не заканчивает — тот же шаг повторяется без прокси (в `tried` это видно как `via: proxy`),
+и только потом ход уходит следующему шагу.
 
 Шаг возвращает `ok: false` с причиной (`blocked`, `empty_text`, `http:404`, `no_key`, `timeout`) — это и есть
 сигнал идти дальше. Исключение — только для неожиданного, его ретраит Windmill.

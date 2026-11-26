@@ -20,7 +20,7 @@ from wmill import task
 from ..credentials import binding
 from ..document import MAX_TEXT, document
 
-__all__ = ["direct", "exa", "spider", "tavily"]
+__all__ = ["direct", "exa", "firecrawl", "spider", "tavily"]
 
 TIMEOUT = 30.0
 UA = "rb-workflows/0.1 (+https://github.com/bolandeu)"
@@ -126,6 +126,49 @@ async def tavily(url: str, *, proxy: str | None = None) -> dict:
         status=response.status_code,
         via="proxy" if proxy else "direct",
         cost_usd=1.0 / 1000 if body.get("usage", {}).get("credits") else None,  # credits, not USD: keep it honest
+    )
+
+
+@task
+async def firecrawl(url: str, *, proxy: str | None = None) -> dict:
+    """Firecrawl `/v1/scrape`: the page as markdown and html, with the head it read — billed in credits, not USD."""
+    api_key, proxy = binding("firecrawl", proxy=proxy)
+    if not api_key:
+        return _empty("firecrawl", url, reason="no_key")
+    payload = {"url": url, "formats": ["markdown", "html"], "onlyMainContent": True}
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT * 3, proxy=proxy, trust_env=False) as client:
+            response = await client.post(
+                "https://api.firecrawl.dev/v1/scrape",
+                json=payload,
+                headers={"Authorization": f"Bearer {api_key}", "User-Agent": UA},
+            )
+    except httpx.HTTPError as exc:
+        return _empty("firecrawl", url, reason=f"error:{type(exc).__name__}")
+    if response.status_code in BLOCKED:
+        return _empty("firecrawl", url, reason="blocked", status=response.status_code)
+    if response.status_code >= 400:
+        return _empty("firecrawl", url, reason=f"http:{response.status_code}", status=response.status_code)
+    found = response.json().get("data") or {}
+    meta = found.get("metadata") or {}
+    markdown, html = found.get("markdown"), found.get("html")
+    if not markdown and not html:
+        return _empty("firecrawl", url, reason="empty_text", status=response.status_code)
+    return document(
+        url,
+        source="firecrawl",
+        ok=True,
+        text=markdown or trafilatura.extract(html or "") or html,
+        html=html,
+        markdown=markdown,
+        title=meta.get("title"),
+        h1=_h1(html or ""),
+        description=meta.get("description"),
+        fetched_at=meta.get("cachedAt") or _now(),
+        final_url=meta.get("url") or meta.get("sourceURL"),
+        status=meta.get("statusCode") or response.status_code,
+        via="proxy" if proxy else "direct",
+        cost_usd=None,  # credits, not USD: the price of a credit is the account's business, not ours
     )
 
 

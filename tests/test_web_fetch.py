@@ -215,3 +215,110 @@ def test_the_markup_is_cut_at_the_same_ceiling(monkeypatch: pytest.MonkeyPatch) 
     found = asyncio.run(adapters.direct("https://a.example/big"))
 
     assert len(found["html"]) == MAX_TEXT and found["text_truncated"] is True
+
+
+def test_the_waterfall_is_spider_then_the_paid_services_then_a_plain_get() -> None:
+    assert [name for name, _ in flow.ADAPTERS] == ["spider", "exa", "firecrawl", "tavily", "direct"]
+
+
+class _Page:
+    """One answer of a paid service: the status and the JSON body are all a step reads."""
+
+    def __init__(self, status: int, body: dict) -> None:
+        self.status_code = status
+        self.text = json.dumps(body)
+        self._body = body
+
+    def json(self) -> dict:
+        return self._body
+
+
+class _Client:
+    """Every `httpx.AsyncClient` of a step, with the request it would send recorded in `sent`."""
+
+    def __init__(self, page: _Page, sent: dict) -> None:
+        self.page = page
+        self.sent = sent
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+    async def post(self, url: str, *, json: dict, headers: dict, **_kwargs) -> _Page:
+        self.sent.update(url=url, json=json, headers=headers)
+        return self.page
+
+
+def _firecrawl(monkeypatch: pytest.MonkeyPatch, page: _Page, *, proxy: str | None = None) -> dict:
+    from rb_workflows import adapters
+
+    sent: dict = {}
+    monkeypatch.setattr(adapters, "binding", lambda service, proxy=None: ("sk-test", proxy))
+    monkeypatch.setattr(adapters.httpx, "AsyncClient", lambda **_kwargs: _Client(page, sent))
+    found = asyncio.run(adapters.firecrawl("https://a.example/x", proxy=proxy))
+    found["_sent"] = sent
+    return found
+
+
+def test_firecrawl_asks_for_markdown_and_html_and_keeps_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _Page(
+        200,
+        {
+            "success": True,
+            "data": {
+                "markdown": "# H\ntext",
+                "html": "<html><body><h1>H</h1></body></html>",
+                "metadata": {
+                    "title": "T",
+                    "description": "D",
+                    "statusCode": 200,
+                    "url": "https://a.example/x",
+                    "cachedAt": "2026-11-26T10:00:00Z",
+                },
+            },
+        },
+    )
+    found = _firecrawl(monkeypatch, page, proxy="socks5://p:1")
+
+    assert found["_sent"]["url"] == "https://api.firecrawl.dev/v1/scrape"
+    assert found["_sent"]["json"] == {
+        "url": "https://a.example/x",
+        "formats": ["markdown", "html"],
+        "onlyMainContent": True,
+    }
+    assert found["_sent"]["headers"]["Authorization"] == "Bearer sk-test"
+    assert (found["ok"], found["source"], found["via"]) == (True, "firecrawl", "proxy")
+    assert (found["title"], found["h1"], found["description"]) == ("T", "H", "D")
+    assert found["markdown"].startswith("# H") and found["html"].startswith("<html>")
+    assert (found["fetched_at"], found["cost_usd"]) == ("2026-11-26T10:00:00Z", None)
+
+
+def test_firecrawl_refusals_are_reasons_not_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    blocked = _firecrawl(monkeypatch, _Page(403, {"error": "no"}))
+    over = _firecrawl(monkeypatch, _Page(500, {"error": "no"}))
+    empty = _firecrawl(monkeypatch, _Page(200, {"success": True, "data": {"metadata": {}}}))
+
+    assert (blocked["ok"], blocked["reason"], blocked["status"]) == (False, "blocked", 403)
+    assert (over["ok"], over["reason"]) == (False, "http:500")
+    assert (empty["ok"], empty["reason"]) == (False, "empty_text")
+
+
+def test_a_proxy_a_service_refuses_is_dropped_for_the_same_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`blocked` behind a proxy is retried once without it: the paid API may answer from this machine's own address."""
+    asked: list[str | None] = []
+
+    async def picky(url: str, *, proxy: str | None = None) -> dict:
+        asked.append(proxy)
+        if proxy:
+            return document(url, source="firecrawl", ok=False, reason="blocked")
+        return document(url, source="firecrawl", ok=True, text="from the unproxied attempt")
+
+    monkeypatch.setattr(flow, "ADAPTERS", (("picky", picky),))
+    result = asyncio.run(flow.web_fetch(["https://a.example/good"], proxy="socks5://p:1"))
+    found = result["documents"][0]
+
+    assert found["text"] == "from the unproxied attempt"
+    assert asked == ["socks5://p:1", None]  # the proxy, then the plain address
+    assert found["tried"] == [{"step": "picky", "reason": "blocked", "via": "proxy"}]
