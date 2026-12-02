@@ -15,8 +15,12 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 __all__ = [
+    "MESSENGER_PATTERNS",
+    "SOCIAL_PATTERNS",
     "extract_anchors",
     "extract_json_ld",
+    "extract_link_snapshot",
+    "extract_media",
     "extract_price_rows",
     "extract_site_links",
     "is_excluded_url",
@@ -50,15 +54,18 @@ SERVICE_HUB_RE = re.compile(
 )
 KEY_SECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("price", PRICE_RE),
-    ("contacts", re.compile(r"(?:contact|kontakt|kontact|контакт|адрес|филиал)", re.IGNORECASE)),
-    ("about", re.compile(r"(?:about|o-kompanii|company|о компании|о нас|история|команда)", re.IGNORECASE)),
+    ("contacts", re.compile(r"(?:contact|kontakt|kontact|контакт|адрес|филиал|офис)", re.IGNORECASE)),
+    ("about", re.compile(r"(?:about|o-kompanii|company|history|istoriy|о компании|о нас|история|миссия)", re.IGNORECASE)),
+    ("team", re.compile(r"(?:team|komand|sotrudnik|rukovodstv|команда|сотрудник|руководств|специалист)", re.IGNORECASE)),
+    ("faq", re.compile(r"(?:faq|chavo|vopros|чаво|вопрос[\s-]*ответ|частые вопросы)", re.IGNORECASE)),
     ("requisites", re.compile(r"(?:rekvizit|requisite|legal|jurid|реквизит|юридическ)", re.IGNORECASE)),
     ("policy", re.compile(r"(?:privacy|policy|politic|oferta|offer|политик|оферт|соглашени)", re.IGNORECASE)),
     ("services", SERVICE_HUB_RE),
-    ("reviews", re.compile(r"(?:review|otzyv|отзыв)", re.IGNORECASE)),
-    ("cases", re.compile(r"(?:case|portfolio|project|keis|кейс|портфолио|проект|работы)", re.IGNORECASE)),
-    ("delivery", re.compile(r"(?:delivery|payment|dostavk|oplat|доставк|оплат|гаранти)", re.IGNORECASE)),
-    ("licenses", re.compile(r"(?:licen|certif|sertif|допуск|лиценз|сертификат|сро)", re.IGNORECASE)),
+    ("reviews", re.compile(r"(?:review|otzyv|testimonial|отзыв|благодарност)", re.IGNORECASE)),
+    ("cases", re.compile(r"(?:case|portfolio|project|keis|кейс|портфолио|проект|выполненн)", re.IGNORECASE)),
+    ("clients", re.compile(r"(?:client|partner|klient|клиент|партн[её]р)", re.IGNORECASE)),
+    ("delivery", re.compile(r"(?:delivery|payment|dostavk|oplat|гаранти|доставк|оплат)", re.IGNORECASE)),
+    ("licenses", re.compile(r"(?:licen|certif|sertif|допуск|лиценз|сертификат|сро|наград)", re.IGNORECASE)),
 )
 GEO_SUFFIX_RE = re.compile(
     r"-(?:moskva|moscow|spb|sankt-peterburg|ekaterinburg|novosibirsk|kazan|krasnodar|"
@@ -85,10 +92,24 @@ SOCIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ok", re.compile(r"https?://(?:www\.)?ok\.ru/[A-Za-z0-9_./-]+", re.IGNORECASE)),
     ("rutube", re.compile(r"https?://(?:www\.)?rutube\.ru/channel/[A-Za-z0-9_.-]+", re.IGNORECASE)),
     ("instagram", re.compile(r"https?://(?:www\.)?instagram\.com/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("facebook", re.compile(r"https?://(?:www\.|m\.)?facebook\.com/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("tiktok", re.compile(r"https?://(?:www\.)?tiktok\.com/@[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("linkedin", re.compile(r"https?://(?:www\.)?linkedin\.com/(?:company|in)/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("tenchat", re.compile(r"https?://(?:www\.)?tenchat\.ru/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("vc", re.compile(r"https?://(?:www\.)?vc\.ru/(?:u/)?[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("habr", re.compile(r"https?://(?:www\.)?habr\.com/ru/companies/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("pinterest", re.compile(r"https?://(?:www\.)?pinterest\.[a-z]+/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("twitter", re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/[A-Za-z0-9_.-]+", re.IGNORECASE)),
 )
 MESSENGER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("telegram", re.compile(r"https?://(?:t\.me|telegram\.me)/[A-Za-z0-9_+.-]+", re.IGNORECASE)),
     ("whatsapp", re.compile(r"https?://(?:wa\.me/[0-9]+|api\.whatsapp\.com/send\?[^\s\"'<>]+)", re.IGNORECASE)),
+    ("viber", re.compile(r"(?:https?://(?:invite\.)?viber\.com/[^\s\"'<>]+|viber://chat\?[^\s\"'<>]+)", re.IGNORECASE)),
+    ("max", re.compile(r"https?://(?:www\.)?max\.ru/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+)
+IMAGE_NOISE_RE = re.compile(
+    r"(?:mc\.yandex|doubleclick|facebook\.com/tr|google-analytics|pixel|spacer|blank|1x1|favicon|sprite|arrow|chevron)",
+    re.IGNORECASE,
 )
 
 
@@ -157,6 +178,8 @@ class _LinkAndMetaParser(HTMLParser):
         self._in_json_ld = False
         self._json_ld_buf: list[str] = []
         self.og_site_name: str | None = None
+        self.og_image: str | None = None
+        self.images: list[dict] = []
         self.tables: list[list[list[str]]] = []
         self._in_table = False
         self._current_table: list[list[str]] = []
@@ -190,6 +213,19 @@ class _LinkAndMetaParser(HTMLParser):
             prop = attr_map.get("property", "").lower() or attr_map.get("name", "").lower()
             if prop == "og:site_name" and attr_map.get("content"):
                 self.og_site_name = attr_map["content"].strip()
+            elif prop == "og:image" and attr_map.get("content"):
+                self.og_image = attr_map["content"].strip()
+        elif tag == "img":
+            src = (attr_map.get("src") or attr_map.get("data-src") or attr_map.get("data-original") or "").strip()
+            if src and not src.startswith("data:"):
+                self.images.append(
+                    {
+                        "src": src,
+                        "alt": (attr_map.get("alt") or attr_map.get("title") or "").strip(),
+                        "cls_id": cls_id,
+                        "zone": self._zone(),
+                    }
+                )
         elif tag == "table":
             self._in_table = True
             self._current_table = []
@@ -286,6 +322,84 @@ def extract_site_links(homepage_url: str, html: str, *, max_menu: int = 12) -> d
         "price_links": price_links[:3],
         "service_hub_links": service_hub_links[:3],
     }
+
+
+def extract_link_snapshot(homepage_url: str, html: str, *, limit: int = 150) -> list[dict]:
+    """Return a deduplicated snapshot of all internal links on a page for one-shot LLM triage."""
+    base = normalize_url(homepage_url)
+    parser = _LinkAndMetaParser()
+    parser.feed(html or "")
+    snapshot: list[dict] = []
+    seen: set[str] = {base}
+    for item in parser.links:
+        href = item["href"]
+        if href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        resolved = normalize_url(urljoin(base + "/", href))
+        if not resolved or resolved in seen or not _same_host(base, resolved):
+            continue
+        if EXCLUDED_EXT_RE.search(urlsplit(resolved).path):
+            continue
+        seen.add(resolved)
+        snapshot.append({"url": resolved, "text": item["text"][:120], "zone": item["zone"]})
+        if len(snapshot) >= limit:
+            break
+    return snapshot
+
+
+def extract_media(pages: list[dict], *, limit_per_bucket: int = 30) -> dict:
+    """Extract logo, og:image, and categorized image URLs (certificates, cases, team, company, services, other)."""
+    logo: str | None = None
+    og_image: str | None = None
+    buckets: dict[str, list[dict]] = {
+        "certificates": [],
+        "cases": [],
+        "team": [],
+        "company": [],
+        "services": [],
+        "other": [],
+    }
+    seen_urls: set[str] = set()
+
+    for page in pages:
+        page_url = normalize_url(str(page.get("url") or ""))
+        role = str(page.get("role") or "other")
+        html = str(page.get("html") or "")
+        if not html or not page_url:
+            continue
+        parser = _LinkAndMetaParser()
+        parser.feed(html)
+        if not og_image and parser.og_image:
+            og_image = urljoin(page_url + "/", parser.og_image)
+
+        for img in parser.images:
+            resolved = urljoin(page_url + "/", img["src"])
+            if not resolved.startswith(("http://", "https://")) or IMAGE_NOISE_RE.search(resolved):
+                continue
+            haystack = f"{resolved} {img['alt']} {img['cls_id']}".lower()
+            if not logo and ("logo" in haystack or "лого" in haystack):
+                logo = resolved
+            if resolved in seen_urls:
+                continue
+            seen_urls.add(resolved)
+
+            if role == "licenses" or any(k in haystack for k in ("cert", "sertif", "licen", "сертификат", "лиценз", "допуск", "благодар")):
+                bucket = "certificates"
+            elif role == "cases" or any(k in haystack for k in ("case", "portfolio", "project", "кейс", "проект")):
+                bucket = "cases"
+            elif role == "team" or any(k in haystack for k in ("team", "staff", "director", "команд", "сотрудник")):
+                bucket = "team"
+            elif role in {"about", "home", "reviews", "clients"}:
+                bucket = "company"
+            elif role in {"service", "services", "price"}:
+                bucket = "services"
+            else:
+                bucket = "other"
+
+            if len(buckets[bucket]) < limit_per_bucket:
+                buckets[bucket].append({"url": resolved, "alt": img["alt"] or None, "page_url": page_url})
+
+    return {"logo": logo, "og_image": og_image, **buckets}
 
 
 def _looks_programmatic_geo(url: str) -> bool:

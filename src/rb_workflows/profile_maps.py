@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import re
 
-from .profile_site import PHONE_RE, _normalize_phone, extract_json_ld
+from .profile_site import (
+    MESSENGER_PATTERNS,
+    PHONE_RE,
+    SOCIAL_PATTERNS,
+    _normalize_phone,
+    extract_json_ld,
+)
 
 __all__ = ["parse_map_document"]
 
@@ -93,6 +99,9 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
     website: str | None = None
     categories: list[str] = []
     reviews: list[dict] = []
+    photos: list[str] = []
+    socials: dict[str, str] = {}
+    messengers: dict[str, str] = {}
 
     for obj in ld_objects:
         if not name and isinstance(obj.get("name"), str):
@@ -133,6 +142,15 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
         obj_type = obj.get("@type")
         if isinstance(obj_type, str) and obj_type not in {"Thing", "WebPage", "BreadcrumbList"} and obj_type not in categories:
             categories.append(obj_type)
+        for img_field in ("image", "photo"):
+            val = obj.get(img_field)
+            if isinstance(val, str) and val.startswith(("http://", "https://")) and val not in photos:
+                photos.append(val)
+            elif isinstance(val, list):
+                for item in val:
+                    url_val = item.get("url") if isinstance(item, dict) else item
+                    if isinstance(url_val, str) and url_val.startswith(("http://", "https://")) and url_val not in photos:
+                        photos.append(url_val)
         if isinstance(obj.get("review"), list):
             for rev in obj["review"]:
                 if not isinstance(rev, dict):
@@ -186,6 +204,14 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
     if not website and (m := WEBSITE_RE.search(body)):
         website = m.group(0).rstrip(".,;)\"'")
 
+    combined = f"{body}\n{html}"
+    for key, pattern in SOCIAL_PATTERNS:
+        if key not in socials and (found := pattern.search(combined)):
+            socials[key] = found.group(0).rstrip(".,;)\"'")
+    for key, pattern in MESSENGER_PATTERNS:
+        if key not in messengers and (found := pattern.search(combined)):
+            messengers[key] = found.group(0).rstrip(".,;)\"'")
+
     if not reviews and body:
         reviews = _extract_reviews_from_text(body)
 
@@ -199,7 +225,10 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
         "working_hours": working_hours,
         "phones": phones[:10],
         "website": website,
+        "socials": socials,
+        "messengers": messengers,
         "categories": categories[:10],
+        "photos": photos[:20],
         "reviews": reviews[:30],
         "raw_excerpt": body[:12000],
     }

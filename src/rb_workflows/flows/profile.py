@@ -31,6 +31,8 @@ from wmill import task, workflow
 
 from ..profile_site import (
     extract_anchors,
+    extract_link_snapshot,
+    extract_media,
     extract_site_links,
     normalize_url,
     select_service_links,
@@ -44,6 +46,7 @@ from .yandex_maps import yandex_maps
 
 __all__ = [
     "ALL_SOURCES",
+    "LINK_TRIAGE_SCHEMA",
     "PROFILE_SCHEMA",
     "collect",
     "discover_external_urls",
@@ -51,6 +54,7 @@ __all__ = [
     "fetch_site_pages",
     "profile",
     "synthesize_profile",
+    "triage_site_links",
 ]
 
 ALL_SOURCES = ("site", "checko", "yandex-maps", "2gis", "google-maps")
@@ -58,11 +62,14 @@ CORE_SECTION_ORDER = (
     "price",
     "services",
     "about",
+    "team",
+    "faq",
     "contacts",
     "requisites",
     "policy",
     "reviews",
     "cases",
+    "clients",
     "delivery",
     "licenses",
 )
@@ -78,6 +85,54 @@ ONPAGE_TIMEOUT = 120.0
 MAX_PAGE_TEXT_FOR_LLM = 3500
 MAX_TOTAL_LLM_CHARS = 65_000
 
+LINK_TRIAGE_SCHEMA: dict = {
+    "type": "object",
+    "required": ["corporate", "core_services"],
+    "properties": {
+        "corporate": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["role", "url"],
+                "properties": {
+                    "role": {
+                        "type": "string",
+                        "enum": [
+                            "about",
+                            "team",
+                            "faq",
+                            "licenses",
+                            "cases",
+                            "reviews",
+                            "clients",
+                            "price",
+                            "contacts",
+                            "requisites",
+                            "policy",
+                            "delivery",
+                            "services",
+                        ],
+                    },
+                    "url": {"type": "string"},
+                },
+            },
+        },
+        "core_services": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+LINK_TRIAGE_SYSTEM_PROMPT = (
+    "На входе — список внутренних ссылок с главной страницы сайта компании (url, text, zone). "
+    "Отбери только важные страницы о компании и её ключевых услугах, независимо от того, как названы слаги. "
+    "1) В `corporate` включи все корпоративные страницы: о компании/история (about), команда/руководство (team), "
+    "вопросы и ответы/ЧАВО (faq), сертификаты/лицензии/награды (licenses), кейсы/проекты (cases), отзывы (reviews), "
+    "клиенты/партнёры (clients), прайс/цены/калькулятор (price), контакты/офисы (contacts), реквизиты (requisites), "
+    "политика/документы (policy), доставка/оплата/гарантии (delivery), общий раздел услуг (services). "
+    "2) В `core_services` включи основные направления/услуги компании (не более указанного лимита). "
+    "3) ЖЁСТКО ИГНОРИРУЙ блог, новости, статьи, теги, пагинацию и массовые программматик-SEO страницы (например, "
+    "сотни однотипных страниц под конкретные товары или города). Возвращай только точные URL из входного списка."
+)
+
 PROFILE_SCHEMA: dict = {
     "type": "object",
     "required": ["company", "legal", "offerings", "contacts", "reputation", "conflicts", "gaps"],
@@ -87,13 +142,19 @@ PROFILE_SCHEMA: dict = {
             "properties": {
                 "name": {"type": ["string", "null"]},
                 "short_description": {"type": ["string", "null"]},
+                "history": {"type": ["string", "null"]},
                 "industry": {"type": ["string", "null"]},
                 "founded_year": {"type": ["integer", "null"]},
                 "geography": {"type": "array", "items": {"type": "string"}},
                 "target_audience": {"type": "array", "items": {"type": "string"}},
                 "usps": {"type": "array", "items": {"type": "string"}},
                 "facts_and_numbers": {"type": "array", "items": {"type": "string"}},
-                "cases_summary": {"type": "array", "items": {"type": "string"}},
+                "team": {"type": "array", "items": {"type": "object"}},
+                "clients_and_partners": {"type": "array", "items": {"type": "string"}},
+                "certificates": {"type": "array", "items": {"type": "object"}},
+                "cases": {"type": "array", "items": {"type": "object"}},
+                "faq": {"type": "array", "items": {"type": "object"}},
+                "site_reviews": {"type": "array", "items": {"type": "object"}},
             },
         },
         "legal": {
@@ -201,13 +262,118 @@ PROFILE_SCHEMA: dict = {
 
 SYNTHESIS_SYSTEM_PROMPT = (
     "Ты аналитик данных о компаниях. На входе — собранные с сайта, Checko и карт (Яндекс Карты, 2ГИС, Google Maps) "
-    "сырые факты. Собери максимально полный, строго фактологический профиль компании в JSON по переданной схеме. "
-    "Правила: 1) Ничего не выдумывай — используй только факты из входа; если данных нет, ставь null или []. "
-    "2) Для каждой ключевой услуги извлеки: название, url, краткое описание, цену/«от», УТП, этапы работы, сроки, "
-    "гарантии, частые вопросы. 3) Вытащи все найденные позиции прайс-листа. 4) Суммируй плюсы и минусы из отзывов "
-    "с карт. 5) Все расхождения между источниками (например, разные телефоны, адреса или названия) вынеси в conflicts, "
-    "а отсутствующие важные блоки — в gaps."
+    "сырые факты, а также ссылки на картинки/медиа. Собери максимально полный, строго фактологический профиль компании "
+    "в JSON по переданной схеме. Правила: 1) Ничего не выдумывай — используй только факты из входа; если данных нет, "
+    "ставь null или []. 2) Максимально полно заполни корпоративные блоки: история (history), команда (team), "
+    "сертификаты/лицензии (certificates с image_url если есть), кейсы (cases с url/images), FAQ компании (faq), "
+    "отзывы с сайта (site_reviews), клиенты/партнёры (clients_and_partners). 3) Для каждой ключевой услуги извлеки: "
+    "название, url, краткое описание, цену/«от», УТП, этапы работы, сроки, гарантии, частые вопросы. 4) Вытащи все "
+    "найденные позиции прайс-листа. 5) Суммируй плюсы и минусы из отзывов с карт. 6) Все расхождения между источниками "
+    "(например, разные телефоны, адреса или ИНН) вынеси в conflicts, а отсутствующие важные блоки — в gaps."
 )
+
+
+def _run_llm_json(
+    payload_text: str,
+    schema: dict,
+    system_prompt: str,
+    *,
+    tag: str,
+    model: str | None = None,
+    routing: str | None = None,
+) -> dict:
+    """Shared sync helper for calling `llm json` with a temporary JSON Schema file."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
+        json.dump(schema, fh, ensure_ascii=False)
+        schema_path = Path(fh.name)
+
+    argv = [
+        "llm",
+        "json",
+        "--schema",
+        str(schema_path),
+        "--system",
+        system_prompt,
+        "--tag",
+        tag,
+        "--json",
+    ]
+    if routing:
+        argv.extend(["--routing", routing])
+    if model:
+        argv.extend(["-m", model])
+
+    try:
+        done = subprocess.run(  # noqa: S603 — fixed `llm json` CLI invocation without shell
+            argv,
+            input=payload_text,
+            capture_output=True,
+            text=True,
+            timeout=LLM_TIMEOUT,
+            check=False,
+        )
+    except FileNotFoundError:
+        return {"ok": False, "reason": "llm_not_installed", "data": None, "cost_usd": 0.0}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "llm_timeout", "data": None, "cost_usd": 0.0}
+    finally:
+        schema_path.unlink(missing_ok=True)
+
+    try:
+        envelope = json.loads(done.stdout)
+    except ValueError:
+        return {"ok": False, "reason": f"llm_not_json:{done.returncode}", "data": None, "cost_usd": 0.0}
+
+    cost = float(envelope.get("cost_total") or 0.0)
+    if done.returncode != 0 or not envelope.get("ok", True):
+        err = envelope.get("error")
+        reason = err.get("code") if isinstance(err, dict) else f"llm_exit:{done.returncode}"
+        return {"ok": False, "reason": str(reason), "data": None, "cost_usd": cost}
+
+    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else envelope
+    if not isinstance(data, dict):
+        return {"ok": False, "reason": "llm_invalid_shape", "data": None, "cost_usd": cost}
+    return {"ok": True, "reason": None, "data": data, "cost_usd": cost}
+
+
+@task
+async def triage_site_links(
+    links: list[dict],
+    *,
+    max_services: int = 20,
+    model: str | None = None,
+    routing: str | None = None,
+) -> dict:
+    """One-shot LLM classification of homepage links into corporate pages vs core services vs skip."""
+    if not links:
+        return {"ok": False, "reason": "empty_links", "data": None, "cost_usd": 0.0}
+    prompt_payload = json.dumps({"max_services": max_services, "links": links}, ensure_ascii=False)
+    res = await asyncio.to_thread(
+        _run_llm_json,
+        prompt_payload,
+        LINK_TRIAGE_SCHEMA,
+        LINK_TRIAGE_SYSTEM_PROMPT,
+        tag="wf=profile-triage",
+        model=model,
+        routing=routing,
+    )
+    if not res.get("ok") or not isinstance(res.get("data"), dict):
+        return res
+    allowed = {item["url"] for item in links if item.get("url")}
+    corporate = [
+        {"role": str(entry["role"]), "url": str(entry["url"])}
+        for entry in (res["data"].get("corporate") or [])
+        if isinstance(entry, dict) and entry.get("url") in allowed and entry.get("role")
+    ]
+    core_services = [
+        str(u) for u in (res["data"].get("core_services") or []) if isinstance(u, str) and u in allowed
+    ][:max_services]
+    return {
+        "ok": True,
+        "reason": None,
+        "data": {"corporate": corporate, "core_services": core_services},
+        "cost_usd": res["cost_usd"],
+    }
 
 
 def _remaining(budget_usd: float | None, spent: float) -> float | None:
@@ -243,11 +409,14 @@ async def fetch_site_pages(
     url: str,
     *,
     max_services: int = 20,
+    use_llm_triage: bool = True,
+    model: str | None = None,
+    routing: str | None = None,
     budget_usd: float | None = None,
     proxy: str | None = None,
     steps: list[str] | None = None,
 ) -> dict:
-    """Fetch homepage, key menu/footer/price pages, and up to `max_services` core service pages via `web-fetch`."""
+    """Fetch homepage, corporate pages (via one-shot LLM triage or heuristics), price pages, and core services."""
     homepage = normalize_url(url)
     spent = 0.0
     sources_log: list[dict] = []
@@ -264,18 +433,29 @@ async def fetch_site_pages(
             "menu_links": [],
             "pages": [],
             "anchors": extract_anchors([]),
+            "media": extract_media([]),
             "sources": sources_log,
             "budget_spent_usd": round(spent, 6),
         }
 
+    home_final = home_doc.get("final_url") or homepage
     home_html = str(home_doc.get("html") or "")
-    links_info = extract_site_links(home_doc.get("final_url") or homepage, home_html)
+    links_info = extract_site_links(home_final, home_html)
     key_links: dict[str, str] = links_info["key_links"]
     menu_links: list[dict] = links_info["menu_links"]
+    link_snapshot = extract_link_snapshot(home_final, home_html)
 
-    # Build ordered list of core pages: price & services hub first, then key sections, then remaining menu links
+    triaged_corporate: list[dict] = []
+    triaged_services: list[str] = []
+    if use_llm_triage and link_snapshot:
+        triage_res = await triage_site_links(link_snapshot, max_services=max_services, model=model, routing=routing)
+        spent += float(triage_res.get("cost_usd") or 0.0)
+        if triage_res.get("ok") and isinstance(triage_res.get("data"), dict):
+            triaged_corporate = list(triage_res["data"].get("corporate") or [])
+            triaged_services = list(triage_res["data"].get("core_services") or [])
+
     core_targets: list[tuple[str, str]] = []
-    seen_urls: set[str] = {normalize_url(home_doc.get("final_url") or homepage), homepage}
+    seen_urls: set[str] = {normalize_url(home_final), homepage}
 
     def _queue(role: str, target: str) -> None:
         norm = normalize_url(target)
@@ -283,6 +463,9 @@ async def fetch_site_pages(
             seen_urls.add(norm)
             core_targets.append((role, norm))
 
+    # Queue LLM-triaged corporate pages first, then deterministic safety net
+    for item in triaged_corporate:
+        _queue(item["role"], item["url"])
     for price_url in links_info["price_links"]:
         _queue("price", price_url)
     for section in CORE_SECTION_ORDER:
@@ -291,7 +474,7 @@ async def fetch_site_pages(
     for item in menu_links:
         _queue(item.get("section") or "menu", item["url"])
 
-    raw_docs: list[dict] = [home_doc]
+    raw_docs: list[dict] = [{**home_doc, "role": "home"}]
     pages: list[dict] = [_compact_page(home_doc, "home")]
 
     if core_targets and (budget_usd is None or spent < budget_usd):
@@ -301,32 +484,41 @@ async def fetch_site_pages(
         for (role, target_url), doc in zip(core_targets, core_res.get("documents") or [], strict=False):
             sources_log.append(_source_entry(f"site:{role}", target_url, doc))
             if doc.get("ok"):
-                raw_docs.append(doc)
+                raw_docs.append({**doc, "role": role})
                 pages.append(_compact_page(doc, role))
 
-    # Extract up to `max_services` core service URLs from fetched services hub pages (or homepage)
+    # Extract up to `max_services` core service URLs (preferring LLM-triaged list, else deterministic selection)
     service_urls: list[str] = []
     if max_services > 0 and (budget_usd is None or spent < budget_usd):
-        hub_docs = [
-            doc
-            for doc, page in zip(raw_docs, pages, strict=False)
-            if page["role"] == "services" and doc.get("html")
-        ]
-        if not hub_docs and home_html:
-            hub_docs = [home_doc]
-        for hub in hub_docs:
-            found = select_service_links(
-                hub.get("final_url") or homepage,
-                str(hub.get("html") or ""),
-                existing_urls=seen_urls,
-                max_services=max_services - len(service_urls),
-            )
-            for candidate in found:
-                if candidate not in seen_urls:
-                    seen_urls.add(candidate)
-                    service_urls.append(candidate)
+        for candidate in triaged_services:
+            norm = normalize_url(candidate)
+            if norm and norm not in seen_urls:
+                seen_urls.add(norm)
+                service_urls.append(norm)
             if len(service_urls) >= max_services:
                 break
+
+        if not service_urls:
+            hub_docs = [
+                doc
+                for doc, page in zip(raw_docs, pages, strict=False)
+                if page["role"] == "services" and doc.get("html")
+            ]
+            if not hub_docs and home_html:
+                hub_docs = [home_doc]
+            for hub in hub_docs:
+                found = select_service_links(
+                    hub.get("final_url") or homepage,
+                    str(hub.get("html") or ""),
+                    existing_urls=seen_urls,
+                    max_services=max_services - len(service_urls),
+                )
+                for candidate in found:
+                    if candidate not in seen_urls:
+                        seen_urls.add(candidate)
+                        service_urls.append(candidate)
+                if len(service_urls) >= max_services:
+                    break
 
         if service_urls:
             svc_res = await web_fetch(service_urls, budget_usd=_remaining(budget_usd, spent), proxy=proxy, steps=steps)
@@ -334,17 +526,19 @@ async def fetch_site_pages(
             for target_url, doc in zip(service_urls, svc_res.get("documents") or [], strict=False):
                 sources_log.append(_source_entry("site:service", target_url, doc))
                 if doc.get("ok"):
-                    raw_docs.append(doc)
+                    raw_docs.append({**doc, "role": "service"})
                     pages.append(_compact_page(doc, "service"))
 
     anchors = extract_anchors(raw_docs)
+    media = extract_media(raw_docs)
     return {
         "ok": True,
-        "url": home_doc.get("final_url") or homepage,
+        "url": home_final,
         "reason": None,
         "menu_links": menu_links,
         "pages": pages,
         "anchors": anchors,
+        "media": media,
         "sources": sources_log,
         "budget_spent_usd": round(spent, 6),
     }
@@ -433,62 +627,26 @@ async def fetch_onpage_data(url: str) -> dict:
 
 
 @task
-async def synthesize_profile(raw_bundle: dict, *, model: str | None = None) -> dict:
+async def synthesize_profile(raw_bundle: dict, *, model: str | None = None, routing: str | None = None) -> dict:
     """Synthesize the raw collected bundle into a strict JSON profile using `llm json` (rb-llmkit / 9router)."""
     serialized = json.dumps(raw_bundle, ensure_ascii=False)
     if len(serialized) > MAX_TOTAL_LLM_CHARS:
         serialized = serialized[:MAX_TOTAL_LLM_CHARS]
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
-        json.dump(PROFILE_SCHEMA, fh, ensure_ascii=False)
-        schema_path = Path(fh.name)
-
-    argv = [
-        "llm",
-        "json",
-        "--schema",
-        str(schema_path),
-        "--system",
+    res = await asyncio.to_thread(
+        _run_llm_json,
+        serialized,
+        PROFILE_SCHEMA,
         SYNTHESIS_SYSTEM_PROMPT,
-        "--tag",
-        "wf=profile",
-        "--json",
-    ]
-    if model:
-        argv.extend(["-m", model])
-
-    try:
-        done = await asyncio.to_thread(
-            subprocess.run,
-            argv,
-            input=serialized,
-            capture_output=True,
-            text=True,
-            timeout=LLM_TIMEOUT,
-            check=False,
-        )
-    except FileNotFoundError:
-        return {"ok": False, "reason": "llm_not_installed", "data": None, "cost_usd": 0.0}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "reason": "llm_timeout", "data": None, "cost_usd": 0.0}
-    finally:
-        schema_path.unlink(missing_ok=True)
-
-    try:
-        envelope = json.loads(done.stdout)
-    except ValueError:
-        return {"ok": False, "reason": f"llm_not_json:{done.returncode}", "data": None, "cost_usd": 0.0}
-
-    cost = float(envelope.get("cost_total") or 0.0)
-    if done.returncode != 0 or not envelope.get("ok", True):
-        err = envelope.get("error")
-        reason = err.get("code") if isinstance(err, dict) else f"llm_exit:{done.returncode}"
-        return {"ok": False, "reason": str(reason), "data": None, "cost_usd": cost}
-
-    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else envelope
+        tag="wf=profile",
+        model=model,
+        routing=routing,
+    )
+    if not res.get("ok"):
+        return res
+    data = res.get("data")
     if not isinstance(data, dict) or "company" not in data:
-        return {"ok": False, "reason": "llm_invalid_shape", "data": None, "cost_usd": cost}
-    return {"ok": True, "reason": None, "data": data, "cost_usd": cost}
+        return {"ok": False, "reason": "llm_invalid_shape", "data": None, "cost_usd": res["cost_usd"]}
+    return res
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -516,6 +674,9 @@ def _build_deterministic_profile(
     legal_src = (checko_data or {}).get("legal") if (checko_data or {}).get("ok") else None
 
     phones = list(anchors.get("phones") or [])
+    socials = dict(anchors.get("socials") or {})
+    messengers = dict(anchors.get("messengers") or {})
+    maps_photos: list[dict] = []
     addresses: list[dict] = []
     phone_sources: dict[str, list[str]] = {}
     for phone in phones:
@@ -534,11 +695,18 @@ def _build_deterministic_profile(
                 "address": card.get("address"),
                 "working_hours": card.get("working_hours"),
                 "categories": card.get("categories") or [],
+                "photos": card.get("photos") or [],
                 "reviews": card.get("reviews") or [],
             }
             for phone in card.get("phones") or []:
                 phones.append(phone)
                 phone_sources.setdefault(phone, []).append(str(card.get("url") or key))
+            for sk, sv in (card.get("socials") or {}).items():
+                socials.setdefault(sk, sv)
+            for mk, mv in (card.get("messengers") or {}).items():
+                messengers.setdefault(mk, mv)
+            for photo_url in card.get("photos") or []:
+                maps_photos.append({"url": photo_url, "platform": platform_key, "page_url": card.get("url")})
             if card.get("address"):
                 addresses.append(
                     {
@@ -612,6 +780,9 @@ def _build_deterministic_profile(
         if not platforms[key]:
             gaps.append(f"Карточка {label} не найдена или недоступна")
 
+    site_media = dict((site_data or {}).get("media") or extract_media([]))
+    site_media["maps_photos"] = maps_photos
+
     base_profile = {
         "company": {
             "name": company_name,
@@ -619,13 +790,19 @@ def _build_deterministic_profile(
                 (p.get("description") for p in ((site_data or {}).get("pages") or []) if p.get("role") == "home"),
                 None,
             ),
+            "history": None,
             "industry": legal.get("okved_main"),
             "founded_year": None,
             "geography": [hint_city] if hint_city else [],
             "target_audience": [],
             "usps": [],
             "facts_and_numbers": [],
-            "cases_summary": [],
+            "team": [],
+            "clients_and_partners": [],
+            "certificates": site_media.get("certificates") or [],
+            "cases": [],
+            "faq": [],
+            "site_reviews": [],
         },
         "legal": legal,
         "offerings": {
@@ -637,13 +814,14 @@ def _build_deterministic_profile(
             "phones": _dedupe(phones),
             "emails": list(anchors.get("emails") or []),
             "addresses": addresses,
-            "messengers": dict(anchors.get("messengers") or {}),
-            "socials": dict(anchors.get("socials") or {}),
+            "messengers": messengers,
+            "socials": socials,
         },
         "reputation": {
             "platforms": platforms,
             "summary": {"pros": [], "cons": []},
         },
+        "media": site_media,
         "site": {
             "url": (site_data or {}).get("url"),
             "menu_links": (site_data or {}).get("menu_links") or [],
@@ -670,6 +848,7 @@ async def profile(
     discover: bool = True,
     synthesize: bool = True,
     model: str | None = None,
+    routing: str | None = None,
     with_onpage: bool = False,
     budget_usd: float | None = None,
     proxy: str | None = None,
@@ -693,6 +872,9 @@ async def profile(
         site_data = await fetch_site_pages(
             url,
             max_services=max_services,
+            use_llm_triage=synthesize,
+            model=model,
+            routing=routing,
             budget_usd=_remaining(budget_usd, spent_usd),
             proxy=proxy,
             steps=steps,
@@ -793,13 +975,14 @@ async def profile(
             "hints": {"url": url, "name": name, "city": city, "inn": inn},
             "site_pages": (site_data or {}).get("pages") or [],
             "site_anchors": anchors,
+            "site_media": (site_data or {}).get("media") or {},
             "checko": (checko_data or {}).get("legal") if (checko_data or {}).get("ok") else None,
             "maps": {
                 k: (v.get("card") if v and v.get("ok") else None)
                 for k, v in maps_data.items()
             },
         }
-        llm_res = await synthesize_profile(raw_bundle, model=model)
+        llm_res = await synthesize_profile(raw_bundle, model=model, routing=routing)
         spent_usd += float(llm_res.get("cost_usd") or 0.0)
         if llm_res.get("ok") and isinstance(llm_res.get("data"), dict):
             synthesized = True

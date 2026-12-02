@@ -135,8 +135,9 @@ def _add_profile_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--sources", help="comma-separated sources: site,checko,yandex-maps,2gis,google-maps")
     cmd.add_argument("--max-services", type=int, default=20, help="maximum core service pages to fetch (default: 20)")
     cmd.add_argument("--no-discover", action="store_true", help="do not search for missing Checko/maps URLs via serp")
-    cmd.add_argument("--raw", action="store_true", help="skip LLM synthesis and return deterministic Phase 1 data")
-    cmd.add_argument("--model", help="model override for `llm json` synthesis")
+    cmd.add_argument("--raw", action="store_true", help="skip LLM link triage and synthesis (Phase 1 only)")
+    cmd.add_argument("--model", help="model override for `llm json` calls")
+    cmd.add_argument("--routing", help="routing v1 JSON or file path forwarded to `llm json`")
     cmd.add_argument("--with-onpage", action="store_true", help="also collect technical snapshot via `onpage` CLI")
     cmd.add_argument("--steps", nargs="+", help="limit the web-fetch cascade, e.g. --steps spider firecrawl")
     cmd.add_argument("--budget-usd", type=float, help="spend ceiling for the run")
@@ -492,6 +493,7 @@ DESCRIBE = {
                     _param("--no-discover", "boolean", False),
                     _param("--raw", "boolean", False),
                     _param("--model", "str"),
+                    _param("--routing", "str"),
                     _param("--with-onpage", "boolean", False),
                     _param("--steps", "str", multiple=True),
                     _param("--budget-usd", "float"),
@@ -899,6 +901,7 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         "inn": args.inn,
         "max_services": args.max_services,
         "model": args.model,
+        "routing": args.routing,
         "budget_usd": args.budget_usd,
         "proxy": args.proxy,
         "steps": args.steps,
@@ -1052,6 +1055,7 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         "inn": args.inn,
         "max_services": args.max_services,
         "model": args.model,
+        "routing": args.routing,
         "budget_usd": args.budget_usd,
         "proxy": args.proxy,
         "steps": args.steps,

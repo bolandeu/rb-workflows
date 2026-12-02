@@ -24,6 +24,7 @@ def _steps() -> dict[str, list]:
         "web-fetch": [adapter for _, adapter in web_fetch.ADAPTERS],
         "web-search": [*web_search.SOURCES.values(), web_search._main_text],
         "profile": [
+            profile.triage_site_links,
             profile.fetch_site_pages,
             profile.discover_external_urls,
             profile.fetch_onpage_data,

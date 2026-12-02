@@ -18,6 +18,8 @@ from rb_workflows.flows import yandex_maps as ymaps_flow
 from rb_workflows.profile_maps import parse_map_document
 from rb_workflows.profile_site import (
     extract_anchors,
+    extract_link_snapshot,
+    extract_media,
     extract_site_links,
     is_excluded_url,
     select_service_links,
@@ -171,6 +173,31 @@ def test_anchors_inn_validation_and_price_tables() -> None:
     assert anchors["price_rows"][0]["item"] == "Косметический ремонт"
 
 
+def test_media_and_link_snapshot_extraction() -> None:
+    html = """
+    <html>
+      <head><meta property="og:image" content="/img/og.jpg" /></head>
+      <body>
+        <div class="header">
+          <img class="site-logo" src="/img/logo.svg" alt="РемСтрой логотип" />
+          <a href="/chavo">Частые вопросы</a>
+          <a href="/nashi-litsa">Команда</a>
+        </div>
+        <img src="/img/cert-sro.jpg" alt="Сертификат СРО" />
+        <img src="https://mc.yandex.ru/watch/12345" alt="" />
+      </body>
+    </html>
+    """
+    snap = extract_link_snapshot("https://remstroy.ru", html)
+    assert [x["url"] for x in snap] == ["https://remstroy.ru/chavo", "https://remstroy.ru/nashi-litsa"]
+
+    media = extract_media([{"url": "https://remstroy.ru", "role": "home", "html": html}])
+    assert media["logo"] == "https://remstroy.ru/img/logo.svg"
+    assert media["og_image"] == "https://remstroy.ru/img/og.jpg"
+    assert any(img["url"] == "https://remstroy.ru/img/cert-sro.jpg" for img in media["certificates"])
+    assert not any("mc.yandex.ru" in img["url"] for bucket in ("certificates", "cases", "team", "company", "services", "other") for img in media[bucket])
+
+
 def test_checko_and_map_parsers() -> None:
     doc = document("https://checko.ru/company/remstroy", source="spider", ok=True, text=CHECKO_TEXT, title="ООО «РЕМСТРОЙ» — Checko")
     legal = checko_flow.parse_checko_document("https://checko.ru/company/remstroy", doc)
@@ -276,8 +303,22 @@ async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None
         },
     }
 
-    def fake_subprocess_run(*_args, **_kwargs):
-        return subprocess.CompletedProcess(args=["llm"], returncode=0, stdout=json.dumps(llm_payload, ensure_ascii=False), stderr="")
+    triage_payload = {
+        "ok": True,
+        "cost_total": 0.002,
+        "data": {
+            "corporate": [
+                {"role": "price", "url": "https://remstroy.ru/price"},
+                {"role": "services", "url": "https://remstroy.ru/uslugi"},
+            ],
+            "core_services": ["https://remstroy.ru/uslugi/remont-kvartir"],
+        },
+    }
+
+    def fake_subprocess_run(argv, *_args, **_kwargs):
+        if "wf=profile-triage" in argv:
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=json.dumps(triage_payload, ensure_ascii=False), stderr="")
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout=json.dumps(llm_payload, ensure_ascii=False), stderr="")
 
     monkeypatch.setattr(profile_flow, "web_fetch", fake_web_fetch)
     monkeypatch.setattr(checko_flow, "web_fetch", fake_web_fetch)
@@ -293,7 +334,7 @@ async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None
     assert res["profile"]["offerings"]["services"][0]["stages"] == ["Замер", "Смета", "Ремонт"]
     assert res["profile"]["reputation"]["platforms"]["yandex_maps"]["rating"] == 4.9
     assert res["profile"]["reputation"]["summary"]["pros"] == ["Укладываются в срок"]
-    assert res["cost"]["usd"] == 0.015
+    assert res["cost"]["usd"] == 0.017
     assert res["cost"]["rub"] == 0.08
 
 
