@@ -18,9 +18,12 @@ RATING_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b([1-5][.,]\d)\s*(?:/\s*5|из\s*5|★|⭐)", re.IGNORECASE),
 )
 REVIEWS_COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(\d[\d\s\u00a0]{0,7})\s*(?:отзыв(?:ов|а)?|оценок|оценки|reviews?)\b", re.IGNORECASE),
+    re.compile(r"(?<![.,\d])(\d{1,3}(?:[ \u00a0]\d{3})*|\d{1,6})[ \u00a0]*(?:отзыв(?:ов|а)?|оценок|оценки|reviews?)\b", re.IGNORECASE),
 )
-ADDRESS_RE = re.compile(r"(?:адрес|address)\s*[:\-–]?\s*([^\n]{8,180})", re.IGNORECASE)
+ADDRESS_RE = re.compile(
+    r"(?:адрес|address)\s*[:\-–]?\s*([^\n]{8,180}?)(?=\s+(?:Показать вход|Маршрут|Контакты|Телефон|Время работы|Сохранить)|$)",
+    re.IGNORECASE,
+)
 HOURS_RE = re.compile(
     r"(?:режим работы|часы работы|время работы|график работы|открыто|ежедневно|пн[\s–-]+(?:пт|сб|вс))[^\n]{0,120}",
     re.IGNORECASE,

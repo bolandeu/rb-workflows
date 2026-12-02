@@ -371,8 +371,10 @@ async def discover_external_urls(
     queries: list[tuple[str, str, str]] = []
     for platform in missing:
         if platform == "checko":
-            if inn:
-                digits = re.sub(r"\D", "", inn)
+            digits = re.sub(r"\D", "", inn or "")
+            is_org_legal = bool(legal_name and re.match(r"^(?:ООО|ОАО|ЗАО|ПАО|АО)\b", legal_name))
+            # A 12-digit INN alongside an LLC/JSC legal name is usually a director's personal INN; search by legal name first
+            if digits and not (len(digits) == 12 and is_org_legal):
                 queries.append(("checko", f"site:checko.ru/company {digits}", "yandex"))
             elif legal_name or label:
                 queries.append(("checko", f"site:checko.ru/company {legal_name or label}{city_part}", "yandex"))

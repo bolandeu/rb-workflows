@@ -9,6 +9,15 @@ from .web_fetch import web_fetch
 
 __all__ = ["fetch_twogis_page", "twogis"]
 
+API_FALLBACK_STEPS = ["exa", "firecrawl", "tavily"]
+
+
+def _is_museum_stub(doc: dict) -> bool:
+    """2GIS redirects plain/older headless browsers to `/museum?return_url=...` with HTTP 200."""
+    final_url = str(doc.get("final_url") or "").lower()
+    text = str(doc.get("text") or doc.get("markdown") or "").lower()
+    return "/museum" in final_url or "ваш браузер устарел" in text
+
 
 @task
 async def fetch_twogis_page(
@@ -18,8 +27,18 @@ async def fetch_twogis_page(
     proxy: str | None = None,
     steps: list[str] | None = None,
 ) -> dict:
-    """Fetch a 2GIS card URL through `web-fetch`."""
-    return await web_fetch([url], budget_usd=budget_usd, proxy=proxy, steps=steps)
+    """Fetch a 2GIS card URL through `web-fetch`, falling back to API providers on `/museum` stub."""
+    res = await web_fetch([url], budget_usd=budget_usd, proxy=proxy, steps=steps)
+    doc = (res.get("documents") or [{}])[0]
+    if doc.get("ok") and _is_museum_stub(doc) and (steps is None or any(s in API_FALLBACK_STEPS for s in steps)):
+        fallback_steps = [s for s in (steps or API_FALLBACK_STEPS) if s != "spider"]
+        if fallback_steps:
+            spent = float(res.get("budget_spent_usd") or 0.0)
+            rem = max(0.0, round(budget_usd - spent, 6)) if budget_usd is not None else None
+            retry = await web_fetch([url], budget_usd=rem, proxy=proxy, steps=fallback_steps)
+            retry["budget_spent_usd"] = round(spent + float(retry.get("budget_spent_usd") or 0.0), 6)
+            return retry
+    return res
 
 
 @workflow

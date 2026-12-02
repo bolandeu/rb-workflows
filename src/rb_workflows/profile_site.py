@@ -172,10 +172,17 @@ class _LinkAndMetaParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
+        role = attr_map.get("role", "").lower()
+        cls_id = f"{attr_map.get('class', '')} {attr_map.get('id', '')}".lower()
         if tag in {"header", "nav", "footer"}:
             self.zone_stack.append(tag)
+        elif role in {"navigation", "banner"} or re.search(r"\b(?:header|navbar|main-menu|top-menu|nav-menu)\b", cls_id):
+            self.zone_stack.append("nav")
+        elif role == "contentinfo" or re.search(r"\bfooter\b", cls_id):
+            self.zone_stack.append("footer")
         elif tag == "a" and attr_map.get("href"):
-            self._current_link = {"href": attr_map["href"].strip(), "text": [], "zone": self._zone()}
+            fallback = (attr_map.get("aria-label") or attr_map.get("title") or "").strip()
+            self._current_link = {"href": attr_map["href"].strip(), "text": [], "fallback": fallback, "zone": self._zone()}
         elif tag == "script" and "ld+json" in attr_map.get("type", "").lower():
             self._in_json_ld = True
             self._json_ld_buf = []
@@ -196,7 +203,7 @@ class _LinkAndMetaParser(HTMLParser):
         if tag in {"header", "nav", "footer"} and self.zone_stack and self.zone_stack[-1] == tag:
             self.zone_stack.pop()
         elif tag == "a" and self._current_link is not None:
-            text = re.sub(r"\s+", " ", "".join(self._current_link["text"])).strip()
+            text = re.sub(r"\s+", " ", "".join(self._current_link["text"])).strip() or self._current_link["fallback"]
             self.links.append({"href": self._current_link["href"], "text": text, "zone": self._current_link["zone"]})
             self._current_link = None
         elif tag == "script" and self._in_json_ld:
@@ -292,15 +299,17 @@ def select_service_links(
     *,
     existing_urls: set[str] | None = None,
     max_services: int = 20,
+    max_per_prefix: int = 3,
 ) -> list[str]:
-    """Select up to `max_services` core service URLs from a services hub or menu, skipping programmatic SEO tails."""
+    """Select up to `max_services` core service URLs, preferring depth-1 pages and capping programmatic clusters."""
     base = normalize_url(base_url)
     skip = {normalize_url(u) for u in (existing_urls or set())}
     skip.add(base)
     parser = _LinkAndMetaParser()
     parser.feed(html or "")
 
-    candidates: list[str] = []
+    depth1: list[str] = []
+    deeper: list[tuple[str, str]] = []
     seen: set[str] = set()
     for item in parser.links:
         href = item["href"]
@@ -310,7 +319,7 @@ def select_service_links(
         if not resolved or resolved in skip or resolved in seen or not _same_host(base, resolved):
             continue
         text = item["text"]
-        if not text or len(text) < 3 or is_excluded_url(resolved, text):
+        if is_excluded_url(resolved, text):
             continue
         if _looks_programmatic_geo(resolved):
             continue
@@ -321,10 +330,28 @@ def select_service_links(
         if section in {"contacts", "about", "requisites", "policy", "reviews", "delivery", "licenses"}:
             continue
         seen.add(resolved)
-        candidates.append(resolved)
-        if len(candidates) >= max_services:
+        if len(path_parts) == 1:
+            depth1.append(resolved)
+        else:
+            if not text or len(text) < 3:
+                continue
+            deeper.append((path_parts[0], resolved))
+
+    # Prefer top-level service pages; for deeper pages, cap per-prefix to avoid programmatic SEO clusters
+    # unless the base page itself is that prefix (e.g. a dedicated /uslugi/ hub page).
+    base_parts = [seg for seg in urlsplit(base).path.split("/") if seg]
+    hub_prefix = base_parts[0] if len(base_parts) == 1 else None
+    selected: list[str] = list(depth1[:max_services])
+    prefix_counts: dict[str, int] = {}
+    for prefix, candidate in deeper:
+        if len(selected) >= max_services:
             break
-    return candidates
+        cap = max_services if hub_prefix and prefix == hub_prefix else max_per_prefix
+        if prefix_counts.get(prefix, 0) >= cap:
+            continue
+        prefix_counts[prefix] = prefix_counts.get(prefix, 0) + 1
+        selected.append(candidate)
+    return selected
 
 
 def extract_json_ld(html: str) -> list[dict]:
