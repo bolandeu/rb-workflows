@@ -212,5 +212,8 @@ def render_profile_markdown(report: dict) -> str:
             f"- **Интерактив сайта:** калькулятор=`{interactive.get('has_calculator')}`, "
             f"квиз=`{interactive.get('has_quiz')}`, форм=`{interactive.get('forms_count', 0)}`"
         )
+    langs = site.get("language_versions") or []
+    if langs:
+        out.append("- **Языковые версии:** " + ", ".join(f"`{lv.get('lang')}`: {lv.get('url')}" for lv in langs))
     out.append("")
     return "\n".join(out)

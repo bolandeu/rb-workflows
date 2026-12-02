@@ -20,6 +20,7 @@ from rb_workflows.profile_md import render_profile_markdown
 from rb_workflows.profile_site import (
     extract_anchors,
     extract_documents_and_interactive,
+    extract_language_versions,
     extract_link_snapshot,
     extract_media,
     extract_page_content_images,
@@ -383,6 +384,27 @@ def test_documents_videos_interactive_and_context_packing() -> None:
     assert extras["interactive"]["has_calculator"] is True
     assert extras["interactive"]["has_quiz"] is True
     assert extras["interactive"]["forms_count"] == 1
+
+    lang_html = """
+    <html>
+      <head>
+        <link rel="alternate" hreflang="en" href="https://remstroy.ru/en/" />
+        <link rel="alternate" hreflang="x-default" href="https://remstroy.ru/" />
+      </head>
+      <body>
+        <header>
+          <a href="https://zh.remstroy.ru/">中文</a>
+          <a href="/tr">TR</a>
+        </header>
+      </body>
+    </html>
+    """
+    langs = extract_language_versions("https://remstroy.ru/", lang_html)
+    assert langs == [
+        {"lang": "en", "url": "https://remstroy.ru/en"},
+        {"lang": "zh", "url": "https://zh.remstroy.ru/"},
+        {"lang": "tr", "url": "https://remstroy.ru/tr"},
+    ]
 
     big_bundle = {
         "hints": {"url": "https://remstroy.ru"},

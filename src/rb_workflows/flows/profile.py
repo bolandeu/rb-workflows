@@ -34,6 +34,7 @@ from .. import tasks as tasks_module
 from ..profile_site import (
     extract_anchors,
     extract_documents_and_interactive,
+    extract_language_versions,
     extract_link_snapshot,
     extract_media,
     extract_page_content_images,
@@ -485,6 +486,7 @@ async def fetch_site_pages(
             "url": homepage,
             "reason": home_doc.get("reason") or "homepage_fetch_failed",
             "menu_links": [],
+            "language_versions": [],
             "pages": [],
             "anchors": extract_anchors([]),
             "media": extract_media([]),
@@ -497,6 +499,7 @@ async def fetch_site_pages(
     home_final = home_doc.get("final_url") or homepage
     home_html = str(home_doc.get("html") or "")
     links_info = extract_site_links(home_final, home_html)
+    language_versions = extract_language_versions(home_final, home_html)
     key_links: dict[str, str] = links_info["key_links"]
     menu_links: list[dict] = links_info["menu_links"]
     link_snapshot = extract_link_snapshot(home_final, home_html)
@@ -594,6 +597,7 @@ async def fetch_site_pages(
         "url": home_final,
         "reason": None,
         "menu_links": menu_links,
+        "language_versions": language_versions,
         "pages": pages,
         "anchors": anchors,
         "media": media,
@@ -1011,6 +1015,7 @@ def _build_deterministic_profile(
         "site": {
             "url": (site_data or {}).get("url"),
             "menu_links": (site_data or {}).get("menu_links") or [],
+            "language_versions": (site_data or {}).get("language_versions") or [],
             "fetched_pages": [p["url"] for p in ((site_data or {}).get("pages") or [])],
             "interactive": (site_data or {}).get("interactive") or {},
             "onpage": (onpage_data or {}).get("data") if (onpage_data or {}).get("ok") else None,

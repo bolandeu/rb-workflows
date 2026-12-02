@@ -20,6 +20,7 @@ __all__ = [
     "extract_anchors",
     "extract_documents_and_interactive",
     "extract_json_ld",
+    "extract_language_versions",
     "extract_link_snapshot",
     "extract_media",
     "extract_page_content_images",
@@ -120,6 +121,30 @@ VIDEO_URL_RE = re.compile(
 )
 CALC_RE = re.compile(r"(?:calc|kalkul|калькулятор|расч[её]т стоимост|рассчитать)", re.IGNORECASE)
 QUIZ_RE = re.compile(r"(?:quiz|marquiz|квиз|пройдите тест|подбор)", re.IGNORECASE)
+LANG_CODES = frozenset({"ru", "en", "zh", "cn", "tr", "de", "fr", "es", "it", "uz", "kz", "kk", "by", "be", "uk", "ar", "ja", "ko"})
+LANG_PATH_RE = re.compile(r"^/([a-z]{2})(?:-[a-z]{2})?(?:/|$)", re.IGNORECASE)
+LANG_TEXT_MAP = {
+    "en": "en",
+    "eng": "en",
+    "english": "en",
+    "ru": "ru",
+    "rus": "ru",
+    "рус": "ru",
+    "русский": "ru",
+    "zh": "zh",
+    "cn": "zh",
+    "中文": "zh",
+    "汉语": "zh",
+    "tr": "tr",
+    "türkçe": "tr",
+    "de": "de",
+    "deutsch": "de",
+    "fr": "fr",
+    "es": "es",
+    "kz": "kk",
+    "қаз": "kk",
+    "uz": "uz",
+}
 
 
 def normalize_url(url: str) -> str:
@@ -188,6 +213,7 @@ class _LinkAndMetaParser(HTMLParser):
         self._json_ld_buf: list[str] = []
         self.og_site_name: str | None = None
         self.og_image: str | None = None
+        self.alternates: list[dict] = []
         self.images: list[dict] = []
         self.videos: list[str] = []
         self.forms_count: int = 0
@@ -231,6 +257,8 @@ class _LinkAndMetaParser(HTMLParser):
                 self.og_site_name = attr_map["content"].strip()
             elif prop == "og:image" and attr_map.get("content"):
                 self.og_image = attr_map["content"].strip()
+        elif tag == "link" and "alternate" in attr_map.get("rel", "").lower() and attr_map.get("hreflang") and attr_map.get("href"):
+            self.alternates.append({"lang": attr_map["hreflang"].strip().lower(), "href": attr_map["href"].strip()})
         elif tag == "img":
             src = (attr_map.get("src") or attr_map.get("data-src") or attr_map.get("data-original") or "").strip()
             if src and not src.startswith("data:"):
@@ -344,6 +372,54 @@ def extract_site_links(homepage_url: str, html: str, *, max_menu: int = 12) -> d
         "price_links": price_links[:3],
         "service_hub_links": service_hub_links[:3],
     }
+
+
+def extract_language_versions(homepage_url: str, html: str) -> list[dict]:
+    """Extract links to alternate language versions from `hreflang` and header/footer language switchers."""
+    base = normalize_url(homepage_url)
+    base_host = urlsplit(base).netloc.lower().removeprefix("www.")
+    parser = _LinkAndMetaParser()
+    parser.feed(html or "")
+
+    versions: list[dict] = []
+    seen_urls: set[str] = {base}
+
+    for alt in parser.alternates:
+        lang = alt["lang"]
+        if lang == "x-default":
+            continue
+        resolved = normalize_url(urljoin(base + "/", alt["href"]))
+        if resolved and resolved not in seen_urls:
+            seen_urls.add(resolved)
+            versions.append({"lang": lang, "url": resolved})
+
+    for item in parser.links:
+        href = item["href"]
+        if href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        resolved = normalize_url(urljoin(base + "/", href))
+        if not resolved or resolved in seen_urls:
+            continue
+        parts = urlsplit(resolved)
+        host = parts.netloc.lower().removeprefix("www.")
+        sub_prefix = host.split(".")[0] if host.endswith(f".{base_host}") else ""
+        text_lang = LANG_TEXT_MAP.get(item["text"].strip().lower())
+        path_m = LANG_PATH_RE.match(parts.path or "/")
+        path_lang = path_m.group(1).lower() if path_m and path_m.group(1).lower() in LANG_CODES else None
+
+        detected: str | None = None
+        if sub_prefix in LANG_CODES:
+            detected = sub_prefix
+        elif text_lang and (host == base_host or host.endswith(f".{base_host}")):
+            detected = text_lang
+        elif path_lang and host == base_host and len([s for s in parts.path.split("/") if s]) == 1 and item["zone"] in {"header", "nav", "footer"}:
+            detected = path_lang
+
+        if detected:
+            seen_urls.add(resolved)
+            versions.append({"lang": detected, "url": resolved})
+
+    return versions
 
 
 def extract_link_snapshot(homepage_url: str, html: str, *, limit: int = 150) -> list[dict]:
