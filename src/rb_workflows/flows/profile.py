@@ -130,7 +130,9 @@ def _canonical_map_url(platform: str, url: str) -> str:
 LLM_TIMEOUT = 150.0
 ONPAGE_TIMEOUT = 120.0
 MAX_PAGE_TEXT_FOR_LLM = 3000
+MAX_CORP_PAGE_TEXT_FOR_LLM = 8000
 MAX_TOTAL_LLM_CHARS = 80_000
+CORPORATE_ROLES = frozenset({"about", "history", "team", "faq", "reviews", "cases", "price", "licenses", "clients", "contacts", "requisites"})
 
 LINK_TRIAGE_SCHEMA: dict = {
     "type": "object",
@@ -585,13 +587,14 @@ def _compact_page(doc: dict, role: str) -> dict:
     # Prefer `markdown` (main content without header/menu boilerplate) and strip decorative image tags
     raw_content = str(doc.get("markdown") or doc.get("text") or "")
     content = re.sub(r"!\[[^\]]*\]\([^)\s]+\)\s*", "", raw_content).strip()
+    cap = MAX_CORP_PAGE_TEXT_FOR_LLM if role in CORPORATE_ROLES else MAX_PAGE_TEXT_FOR_LLM
     return {
         "url": page_url,
         "role": role,
         "title": doc.get("title"),
         "h1": doc.get("h1"),
         "description": doc.get("description"),
-        "text": content[:MAX_PAGE_TEXT_FOR_LLM],
+        "text": content[:cap],
         "images": extract_page_content_images(
             page_url, str(doc.get("html") or ""), markdown=str(doc.get("markdown") or "")
         ),
@@ -980,13 +983,13 @@ def _pack_bundle_for_llm(raw_bundle: dict, *, max_chars: int = MAX_TOTAL_LLM_CHA
     remaining = max(4000, max_chars - len(core_json) - 512)
 
     pages = list(raw_bundle.get("site_pages") or [])
-    corporate_pages = [p for p in pages if p.get("role") != "service"]
-    service_pages = [p for p in pages if p.get("role") == "service"]
+    corporate_pages = [p for p in pages if p.get("role") in CORPORATE_ROLES or p.get("role") == "home"]
+    service_pages = [p for p in pages if p.get("role") not in CORPORATE_ROLES and p.get("role") != "home"]
 
     packed_pages: list[dict] = []
-    # Give corporate pages (home, about, price, team, faq, cases, licenses) priority, then split rest across services
-    corp_budget = int(remaining * 0.45) if service_pages else remaining
-    per_corp = max(600, corp_budget // max(1, len(corporate_pages)))
+    # Give true corporate pages (home, about, history, price, team, faq, cases, reviews, licenses) priority
+    corp_budget = int(remaining * 0.55) if service_pages else remaining
+    per_corp = max(1200, corp_budget // max(1, len(corporate_pages)))
     used = 0
     for p in corporate_pages:
         item = {**p, "text": str(p.get("text") or "")[:per_corp]}
