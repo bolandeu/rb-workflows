@@ -924,6 +924,8 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         payload["synthesize"] = False
     if args.with_onpage:
         payload["with_onpage"] = True
+    if args.force:
+        payload["force_raw"] = True
 
     if not any(
         payload.get(k)
@@ -1090,6 +1092,8 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         payload["synthesize"] = False
     if args.with_onpage:
         payload["with_onpage"] = True
+    if args.force:
+        payload["force_raw"] = True
 
     if not any(
         payload.get(k)

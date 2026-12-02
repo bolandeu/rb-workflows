@@ -1068,6 +1068,7 @@ async def profile(
     model: str | None = None,
     routing: str | None = None,
     with_onpage: bool = False,
+    force_raw: bool = False,
     budget_usd: float | None = None,
     proxy: str | None = None,
     steps: list[str] | None = None,
@@ -1100,7 +1101,7 @@ async def profile(
         "with_onpage": with_onpage,
         "steps": steps,
     }
-    stored_raw = cache_store.lookup("profile:raw", raw_cache_key) if synthesize else None
+    stored_raw = cache_store.lookup("profile:raw", raw_cache_key, force=force_raw) if synthesize else None
 
     if stored_raw is not None:
         site_data = stored_raw.get("site_data")
