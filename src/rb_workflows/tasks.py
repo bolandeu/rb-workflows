@@ -14,6 +14,7 @@ would use its database, and nothing else changes.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib
 import json
 import os
@@ -41,6 +42,7 @@ __all__ = [
     "get",
     "new_id",
     "read",
+    "report_progress",
     "run_task",
     "spawn",
     "split_id",
@@ -180,14 +182,34 @@ def _job(target: str):
     return getattr(importlib.import_module(module_name), attribute)
 
 
+_CURRENT_TASK: contextvars.ContextVar[tuple[str, Path | None] | None] = contextvars.ContextVar(
+    "_CURRENT_TASK", default=None
+)
+
+
+def report_progress(stage: str, pct: int) -> None:
+    """Update the running local task's progress field (no-op outside a `wf task --run` worker)."""
+    ctx = _CURRENT_TASK.get()
+    if ctx is None:
+        return
+    task_id, base = ctx
+    try:
+        update(task_id, base, progress={"stage": stage, "pct": pct})
+    except OSError:
+        return
+
+
 def run_task(task_id: str, base: Path | None = None) -> None:
     """The worker body: run the job the task names and store the report — or the error, which the caller can read."""
     task = read(task_id, base)
+    token = _CURRENT_TASK.set((task_id, base))
     try:
         report = asyncio.run(_job(KINDS[task["kind"]])(task["request"]))
-        result: dict = {"state": "done", "report": report}
+        result: dict = {"state": "done", "report": report, "progress": {"stage": "done", "pct": 100}}
     except Exception as exc:  # a worker must leave a readable state, not a traceback in a log
         result = {"state": "error", "error": f"{type(exc).__name__}: {exc}"[:400]}
+    finally:
+        _CURRENT_TASK.reset(token)
     # a task cancelled while the worker was busy keeps its state: the caller asked for it, the report is late news
     if read(task_id, base).get("state") == "cancelled":
         return

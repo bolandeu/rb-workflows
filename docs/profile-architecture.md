@@ -245,12 +245,15 @@ wf profile --url https://example.ru --raw --no-discover --json
 - `--checko` — URL карточки на `checko.ru` (или ИНН/ОГРН).
 - `--yandex-maps`, `--2gis`, `--google-maps` — явные ссылки на карточки карт.
 - `--name`, `--city`, `--inn` — опциональные подсказки (полезны, если сайта нет или нужно уточнить поиск).
-- `--sources` — ограничить список источников (`site,checko,yandex-maps,2gis,google-maps`).
+- `--sources` — ограничить список источников (`site,checko,yandex-maps,2gis,google-maps,mentions`).
 - `--max-services` — лимит ключевых страниц услуг с сайта (по умолчанию `20`).
+- `--max-branches` — лимит карточек филиалов на каждую площадку карт (по умолчанию `3`).
 - `--no-discover` — отключить автопоиск недостающих площадок через `serp`.
-- `--raw` — вернуть только сырые/детерминированно распарсенные данные фазы 1, без LLM-синтеза.
-- `--model` — модель для LLM-синтеза (через `rb-llmkit`/9router).
+- `--raw` — вернуть только сырые/детерминированно распарсенные данные фазы 1, без LLM-триажа и синтеза.
+- `--model` — модель для LLM-шагов (через `rb-llmkit`/9router).
+- `--routing` — файл или JSON routing v1 для `llm json`.
 - `--with-onpage` — подтянуть технические данные из `rb-onpage`.
+- `--md` / `--out-md PATH` — вывести или сохранить человекочитаемый Markdown-паспорт компании.
 - `--steps` — ограничить каскад `web-fetch` (например, `--steps spider exa firecrawl`).
 - `--budget-usd`, `--proxy`, `--force`, `--max-age`, `--json`.
 - `--submit`, `--task ID` — асинхронный запуск и чтение статуса/результата через слой задач.

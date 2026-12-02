@@ -16,8 +16,10 @@ from rb_workflows.flows import profile as profile_flow
 from rb_workflows.flows import twogis as twogis_flow
 from rb_workflows.flows import yandex_maps as ymaps_flow
 from rb_workflows.profile_maps import parse_map_document
+from rb_workflows.profile_md import render_profile_markdown
 from rb_workflows.profile_site import (
     extract_anchors,
+    extract_documents_and_interactive,
     extract_link_snapshot,
     extract_media,
     extract_page_content_images,
@@ -353,7 +355,49 @@ async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None
     assert res["profile"]["reputation"]["platforms"]["yandex_maps"]["rating"] == 4.9
     assert res["profile"]["reputation"]["summary"]["pros"] == ["Укладываются в срок"]
     assert res["cost"]["usd"] == 0.017
-    assert res["cost"]["rub"] == 0.08
+    assert res["cost"]["rub"] == 0.14
+    md = render_profile_markdown(res)
+    assert "# РемСтрой" in md
+    assert "7707083893" in md
+    assert "Ремонт квартир" in md
+
+
+def test_documents_videos_interactive_and_context_packing() -> None:
+    html = """
+    <html><body>
+      <a href="/files/price-2026.pdf">Скачать прайс-лист</a>
+      <a href="/files/company-presentation.pdf">Презентация компании</a>
+      <a href="/kalkulyator">Рассчитать стоимость</a>
+      <iframe src="https://www.youtube.com/embed/abc123"></iframe>
+      <form><input type="text" /></form>
+      <div class="marquiz-widget">Пройдите тест</div>
+    </body></html>
+    """
+    extras = extract_documents_and_interactive([{"url": "https://remstroy.ru", "html": html}])
+    assert [d["kind"] for d in extras["documents"]] == ["price", "presentation"]
+    assert extras["videos"] == [{"url": "https://www.youtube.com/embed/abc123", "page_url": "https://remstroy.ru/"}]
+    assert extras["interactive"]["has_calculator"] is True
+    assert extras["interactive"]["has_quiz"] is True
+    assert extras["interactive"]["forms_count"] == 1
+
+    big_bundle = {
+        "hints": {"url": "https://remstroy.ru"},
+        "checko": {"inn": "7707083893", "revenue": "2,5 млрд руб."},
+        "maps": {"yandex-maps": [{"rating": 4.9}]},
+        "mentions": [{"source": "hh.ru", "url": "https://hh.ru/employer/1"}],
+        "site_anchors": {},
+        "site_media": {},
+        "documents": extras["documents"],
+        "site_pages": [
+            {"url": "https://remstroy.ru/", "role": "home", "text": "A" * 5000},
+            *[{"url": f"https://remstroy.ru/s{i}", "role": "service", "text": "B" * 5000} for i in range(20)],
+        ],
+    }
+    packed = profile_flow._pack_bundle_for_llm(big_bundle, max_chars=12_000)
+    assert len(packed) <= 12_000
+    assert "7707083893" in packed
+    assert "hh.ru" in packed
+    assert "s19" in packed
 
 
 def test_profile_cli_submit_and_raw(monkeypatch, tmp_path, capsys) -> None:

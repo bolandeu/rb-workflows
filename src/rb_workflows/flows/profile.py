@@ -29,8 +29,11 @@ from urllib.parse import urlsplit
 
 from wmill import task, workflow
 
+from .. import cache as cache_store
+from .. import tasks as tasks_module
 from ..profile_site import (
     extract_anchors,
+    extract_documents_and_interactive,
     extract_link_snapshot,
     extract_media,
     extract_page_content_images,
@@ -51,6 +54,7 @@ __all__ = [
     "PROFILE_SCHEMA",
     "collect",
     "discover_external_urls",
+    "fetch_mentions",
     "fetch_onpage_data",
     "fetch_site_pages",
     "profile",
@@ -58,7 +62,19 @@ __all__ = [
     "triage_site_links",
 ]
 
-ALL_SOURCES = ("site", "checko", "yandex-maps", "2gis", "google-maps")
+ALL_SOURCES = ("site", "checko", "yandex-maps", "2gis", "google-maps", "mentions")
+MENTION_DOMAINS = (
+    "hh.ru",
+    "otzovik.com",
+    "irecommend.ru",
+    "flamp.ru",
+    "zoon.ru",
+    "yell.ru",
+    "prodoctorov.ru",
+    "dreamjob.ru",
+    "pravda-sotrudnikov.ru",
+    "2gis.ru",
+)
 CORE_SECTION_ORDER = (
     "price",
     "services",
@@ -77,9 +93,23 @@ CORE_SECTION_ORDER = (
 DISCOVERY_PATTERNS: dict[str, re.Pattern[str]] = {
     "checko": re.compile(r"^https?://(?:www\.)?checko\.ru/company/", re.IGNORECASE),
     "yandex-maps": re.compile(r"^https?://(?:www\.)?yandex\.[a-z]+/maps/org/", re.IGNORECASE),
-    "2gis": re.compile(r"^https?://(?:www\.)?2gis\.[a-z]+/.+/(?:firm|geo)/", re.IGNORECASE),
-    "google-maps": re.compile(r"^https?://(?:www\.)?(?:google\.[a-z]+/maps|maps\.google\.[a-z]+|maps\.app\.goo\.gl)", re.IGNORECASE),
+    "2gis": re.compile(r"^https?://(?:www\.)?2gis\.[a-z]+/[^/]+/firm/\d+", re.IGNORECASE),
+    "google-maps": re.compile(
+        r"^https?://(?:www\.)?(?:google\.[a-z]+/maps/(?:place|search)|maps\.google\.[a-z]+|maps\.app\.goo\.gl)",
+        re.IGNORECASE,
+    ),
 }
+
+
+def _canonical_map_url(platform: str, url: str) -> str:
+    """Strip sub-tab suffixes (`/gallery/`, `/reviews/`, `/tab/prices`) so branch cards deduplicate cleanly."""
+    if platform == "yandex-maps":
+        m = re.match(r"^(https?://(?:www\.)?yandex\.[a-z]+/maps/org/[^/]+/\d+/?)", url, re.IGNORECASE)
+        return (m.group(1).rstrip("/") + "/") if m else url
+    if platform == "2gis":
+        m = re.match(r"^(https?://(?:www\.)?2gis\.[a-z]+/[^/]+/firm/\d+)", url, re.IGNORECASE)
+        return m.group(1) if m else url
+    return url
 
 LLM_TIMEOUT = 180.0
 ONPAGE_TIMEOUT = 120.0
@@ -447,6 +477,8 @@ async def fetch_site_pages(
             "pages": [],
             "anchors": extract_anchors([]),
             "media": extract_media([]),
+            "documents": [],
+            "interactive": {"has_calculator": False, "calculator_urls": [], "has_quiz": False, "forms_count": 0},
             "sources": sources_log,
             "budget_spent_usd": round(spent, 6),
         }
@@ -544,6 +576,8 @@ async def fetch_site_pages(
 
     anchors = extract_anchors(raw_docs)
     media = extract_media(raw_docs)
+    extras = extract_documents_and_interactive(raw_docs)
+    media["videos"] = extras["videos"]
     return {
         "ok": True,
         "url": home_final,
@@ -552,6 +586,8 @@ async def fetch_site_pages(
         "pages": pages,
         "anchors": anchors,
         "media": media,
+        "documents": extras["documents"],
+        "interactive": extras["interactive"],
         "sources": sources_log,
         "budget_spent_usd": round(spent, 6),
     }
@@ -566,50 +602,118 @@ async def discover_external_urls(
     inn: str | None = None,
     city: str | None = None,
     missing: list[str],
+    max_branches: int = 3,
     proxy: str | None = None,
 ) -> dict:
-    """Use `serp` to find missing Checko, Yandex Maps, 2GIS, and Google Maps card URLs."""
-    discovered: dict[str, str] = {}
+    """Use `serp` to find missing Checko and up to `max_branches` Yandex Maps, 2GIS, and Google Maps card URLs."""
+    discovered: dict[str, list[str]] = {}
     tried: list[dict] = []
     cost_rub = 0.0
     label = (company_name or legal_name or domain or "").strip()
     city_part = f" {city.strip()}" if city and city.strip() else ""
 
-    queries: list[tuple[str, str, str]] = []
+    queries: list[tuple[str, list[tuple[str, str]]]] = []
     for platform in missing:
         if platform == "checko":
             digits = re.sub(r"\D", "", inn or "")
             is_org_legal = bool(legal_name and re.match(r"^(?:ООО|ОАО|ЗАО|ПАО|АО)\b", legal_name))
-            # A 12-digit INN alongside an LLC/JSC legal name is usually a director's personal INN; search by legal name first
             if digits and not (len(digits) == 12 and is_org_legal):
-                queries.append(("checko", f"site:checko.ru/company {digits}", "yandex"))
+                queries.append(("checko", [(f"site:checko.ru/company {digits}", "yandex")]))
             elif legal_name or label:
-                queries.append(("checko", f"site:checko.ru/company {legal_name or label}{city_part}", "yandex"))
+                queries.append(("checko", [(f"site:checko.ru/company {legal_name or label}{city_part}", "yandex")]))
         elif platform == "yandex-maps" and label:
-            queries.append(("yandex-maps", f"site:yandex.ru/maps/org {label}{city_part}", "yandex"))
+            queries.append(("yandex-maps", [(f"site:yandex.ru/maps/org {label}{city_part}", "yandex")]))
         elif platform == "2gis" and label:
-            queries.append(("2gis", f"site:2gis.ru {label}{city_part}", "yandex"))
+            queries.append(("2gis", [(f"site:2gis.ru {label}{city_part}", "yandex")]))
         elif platform == "google-maps" and label:
-            queries.append(("google-maps", f"site:google.com/maps {label}{city_part}", "google"))
+            queries.append(
+                (
+                    "google-maps",
+                    [
+                        (f"site:google.com/maps/place {label}{city_part}", "google"),
+                        (f'"{label}"{city_part} google maps', "google"),
+                    ],
+                )
+            )
 
-    for platform, query, engine in queries:
-        res = await serp_impl(query, top=5, engine=engine, proxy=proxy)
-        cost_rub += float(res.get("cost") or 0.0)
-        if not res.get("ok"):
-            tried.append({"platform": platform, "query": query, "ok": False, "reason": res.get("reason")})
-            continue
+    for platform, attempts in queries:
         pattern = DISCOVERY_PATTERNS[platform]
-        matched = next(
-            (str(row["url"]) for row in res.get("results") or [] if pattern.match(str(row.get("url") or ""))),
-            None,
-        )
-        if matched:
-            discovered[platform] = matched
-            tried.append({"platform": platform, "query": query, "ok": True, "url": matched})
-        else:
+        limit = 1 if platform == "checko" else max(1, max_branches)
+        found_urls: list[str] = []
+        for query, engine in attempts:
+            res = await serp_impl(query, top=10, engine=engine, proxy=proxy)
+            cost_rub += float(res.get("cost") or 0.0)
+            if not res.get("ok"):
+                tried.append({"platform": platform, "query": query, "ok": False, "reason": res.get("reason")})
+                continue
+            for row in res.get("results") or []:
+                raw_url = str(row.get("url") or "")
+                if not pattern.match(raw_url):
+                    continue
+                canon = _canonical_map_url(platform, raw_url)
+                if canon not in found_urls:
+                    found_urls.append(canon)
+                if len(found_urls) >= limit:
+                    break
+            if found_urls:
+                tried.append({"platform": platform, "query": query, "ok": True, "urls": found_urls})
+                break
             tried.append({"platform": platform, "query": query, "ok": False, "reason": "not_found"})
+        if found_urls:
+            discovered[platform] = found_urls
 
     return {"urls": discovered, "tried": tried, "cost_rub": round(cost_rub, 4)}
+
+
+@task
+async def fetch_mentions(
+    *,
+    company_name: str | None = None,
+    legal_name: str | None = None,
+    domain: str | None = None,
+    city: str | None = None,
+    proxy: str | None = None,
+) -> dict:
+    """Collect review-site mentions (Flamp, Zoon, Otzovik, Yell, ProDoctorov) and hh.ru employer profile via `serp`."""
+    label = (company_name or legal_name or domain or "").strip()
+    if not label:
+        return {"ok": False, "mentions": [], "cost_rub": 0.0, "reason": "no_label"}
+    city_part = f" {city.strip()}" if city and city.strip() else ""
+    mentions: list[dict] = []
+    seen: set[str] = set()
+    cost_rub = 0.0
+
+    for kind, query in (
+        ("reviews", f'"{label}"{city_part} отзывы'),
+        ("hh", f"site:hh.ru/employer {label}"),
+    ):
+        res = await serp_impl(query, top=10, engine="yandex", proxy=proxy)
+        cost_rub += float(res.get("cost") or 0.0)
+        if not res.get("ok"):
+            continue
+        for row in res.get("results") or []:
+            u = str(row.get("url") or "")
+            dom = str(row.get("domain") or "").lower().removeprefix("www.")
+            if not u or u in seen:
+                continue
+            if kind == "hh" and "hh.ru" not in dom:
+                continue
+            if kind == "reviews" and not any(dom.endswith(md) for md in MENTION_DOMAINS):
+                continue
+            seen.add(u)
+            mentions.append(
+                {
+                    "source": "hh.ru" if "hh.ru" in dom else dom,
+                    "domain": dom,
+                    "url": u,
+                    "title": row.get("title"),
+                    "snippet": row.get("snippet"),
+                }
+            )
+            if len(mentions) >= 15:
+                break
+
+    return {"ok": bool(mentions), "mentions": mentions, "cost_rub": round(cost_rub, 4)}
 
 
 @task
@@ -639,12 +743,46 @@ async def fetch_onpage_data(url: str) -> dict:
     return {"ok": True, "reason": None, "data": envelope}
 
 
+def _pack_bundle_for_llm(raw_bundle: dict, *, max_chars: int = MAX_TOTAL_LLM_CHARS) -> str:
+    """Budget LLM context by priority so Checko, maps, anchors, and corporate pages are never truncated by services."""
+    core = {
+        "hints": raw_bundle.get("hints"),
+        "checko": raw_bundle.get("checko"),
+        "maps": raw_bundle.get("maps"),
+        "mentions": raw_bundle.get("mentions"),
+        "site_anchors": raw_bundle.get("site_anchors"),
+        "site_media": raw_bundle.get("site_media"),
+        "documents": raw_bundle.get("documents"),
+    }
+    core_json = json.dumps(core, ensure_ascii=False)
+    remaining = max(4000, max_chars - len(core_json) - 512)
+
+    pages = list(raw_bundle.get("site_pages") or [])
+    corporate_pages = [p for p in pages if p.get("role") != "service"]
+    service_pages = [p for p in pages if p.get("role") == "service"]
+
+    packed_pages: list[dict] = []
+    # Give corporate pages (home, about, price, team, faq, cases, licenses) priority, then split rest across services
+    corp_budget = int(remaining * 0.45) if service_pages else remaining
+    per_corp = max(600, corp_budget // max(1, len(corporate_pages)))
+    used = 0
+    for p in corporate_pages:
+        item = {**p, "text": str(p.get("text") or "")[:per_corp]}
+        packed_pages.append(item)
+        used += len(json.dumps(item, ensure_ascii=False))
+
+    svc_budget = max(1000, remaining - used)
+    per_svc = max(80, (svc_budget // max(1, len(service_pages))) - 120)
+    for p in service_pages:
+        packed_pages.append({**p, "text": str(p.get("text") or "")[:per_svc]})
+
+    return json.dumps({**core, "site_pages": packed_pages}, ensure_ascii=False)[:max_chars]
+
+
 @task
 async def synthesize_profile(raw_bundle: dict, *, model: str | None = None, routing: str | None = None) -> dict:
     """Synthesize the raw collected bundle into a strict JSON profile using `llm json` (rb-llmkit / 9router)."""
-    serialized = json.dumps(raw_bundle, ensure_ascii=False)
-    if len(serialized) > MAX_TOTAL_LLM_CHARS:
-        serialized = serialized[:MAX_TOTAL_LLM_CHARS]
+    serialized = _pack_bundle_for_llm(raw_bundle)
     res = await asyncio.to_thread(
         _run_llm_json,
         serialized,
@@ -676,7 +814,8 @@ def _build_deterministic_profile(
     *,
     site_data: dict | None,
     checko_data: dict | None,
-    maps_data: dict[str, dict | None],
+    maps_data: dict[str, list[dict]],
+    mentions_data: dict | None,
     onpage_data: dict | None,
     hint_name: str | None,
     hint_city: str | None,
@@ -691,16 +830,20 @@ def _build_deterministic_profile(
     messengers = dict(anchors.get("messengers") or {})
     maps_photos: list[dict] = []
     addresses: list[dict] = []
+    seen_addresses: set[str] = set()
     phone_sources: dict[str, list[str]] = {}
     for phone in phones:
         phone_sources.setdefault(phone, []).append(str((site_data or {}).get("url") or "site"))
 
     platforms: dict[str, dict | None] = {"yandex_maps": None, "2gis": None, "google_maps": None}
+    branches: list[dict] = []
     for key, platform_key in (("yandex-maps", "yandex_maps"), ("2gis", "2gis"), ("google-maps", "google_maps")):
-        res = maps_data.get(key)
-        if res and res.get("ok") and res.get("card"):
+        for res in maps_data.get(key) or []:
+            if not (res and res.get("ok") and res.get("card")):
+                continue
             card = res["card"]
-            platforms[platform_key] = {
+            branch_entry = {
+                "platform": platform_key,
                 "url": card.get("url"),
                 "name": card.get("name"),
                 "rating": card.get("rating"),
@@ -711,6 +854,9 @@ def _build_deterministic_profile(
                 "photos": card.get("photos") or [],
                 "reviews": card.get("reviews") or [],
             }
+            branches.append(branch_entry)
+            if platforms[platform_key] is None:
+                platforms[platform_key] = branch_entry
             for phone in card.get("phones") or []:
                 phones.append(phone)
                 phone_sources.setdefault(phone, []).append(str(card.get("url") or key))
@@ -720,7 +866,8 @@ def _build_deterministic_profile(
                 messengers.setdefault(mk, mv)
             for photo_url in card.get("photos") or []:
                 maps_photos.append({"url": photo_url, "platform": platform_key, "page_url": card.get("url")})
-            if card.get("address"):
+            if card.get("address") and card["address"] not in seen_addresses:
+                seen_addresses.add(card["address"])
                 addresses.append(
                     {
                         "address": card["address"],
@@ -833,13 +980,17 @@ def _build_deterministic_profile(
         },
         "reputation": {
             "platforms": platforms,
+            "branches": branches,
+            "mentions": list((mentions_data or {}).get("mentions") or []),
             "summary": {"pros": [], "cons": []},
         },
         "media": site_media,
+        "documents": list((site_data or {}).get("documents") or []),
         "site": {
             "url": (site_data or {}).get("url"),
             "menu_links": (site_data or {}).get("menu_links") or [],
             "fetched_pages": [p["url"] for p in ((site_data or {}).get("pages") or [])],
+            "interactive": (site_data or {}).get("interactive") or {},
             "onpage": (onpage_data or {}).get("data") if (onpage_data or {}).get("ok") else None,
         },
     }
@@ -859,6 +1010,7 @@ async def profile(
     inn: str | None = None,
     sources: list[str] | None = None,
     max_services: int = 20,
+    max_branches: int = 3,
     discover: bool = True,
     synthesize: bool = True,
     model: str | None = None,
@@ -868,7 +1020,7 @@ async def profile(
     proxy: str | None = None,
     steps: list[str] | None = None,
 ) -> dict:
-    """Collect a public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps."""
+    """Collect a public company profile from website, Checko, Yandex Maps, 2GIS, Google Maps, and mentions."""
     if not any((url, checko_url, yandex_maps_url, twogis_url, google_maps_url, name, inn)):
         raise ValueError("profile requires at least one of: url, checko_url, maps urls, name, or inn")
 
@@ -880,102 +1032,176 @@ async def profile(
     spent_rub = 0.0
     sources_log: list[dict] = []
 
-    # 1. Website collection
-    site_data: dict | None = None
-    if url and "site" in enabled:
-        site_data = await fetch_site_pages(
-            url,
-            max_services=max_services,
-            use_llm_triage=synthesize,
-            model=model,
-            routing=routing,
-            budget_usd=_remaining(budget_usd, spent_usd),
-            proxy=proxy,
-            steps=steps,
-        )
-        spent_usd += float(site_data.get("budget_spent_usd") or 0.0)
-        sources_log.extend(site_data.get("sources") or [])
-
-    anchors = (site_data or {}).get("anchors") or {}
-    effective_inn = inn or anchors.get("inn")
-    effective_name = name or anchors.get("company_name")
-    effective_legal = anchors.get("legal_name")
-    domain = urlsplit(normalize_url(url)).netloc.removeprefix("www.") if url else None
-
-    # 2. Discover missing external URLs via serp
-    explicit_urls = {
-        "checko": checko_url,
-        "yandex-maps": yandex_maps_url,
-        "2gis": twogis_url,
-        "google-maps": google_maps_url,
+    raw_cache_key = {
+        "url": url,
+        "checko_url": checko_url,
+        "yandex_maps_url": yandex_maps_url,
+        "twogis_url": twogis_url,
+        "google_maps_url": google_maps_url,
+        "name": name,
+        "city": city,
+        "inn": inn,
+        "sources": enabled,
+        "max_services": max_services,
+        "max_branches": max_branches,
+        "discover": discover,
+        "with_onpage": with_onpage,
+        "steps": steps,
     }
-    missing = [key for key in ("checko", "yandex-maps", "2gis", "google-maps") if key in enabled and not explicit_urls[key]]
-    discovery_tried: list[dict] = []
-    if discover and missing and any((domain, effective_name, effective_legal, effective_inn)):
-        found = await discover_external_urls(
-            domain=domain,
-            company_name=effective_name,
-            legal_name=effective_legal,
-            inn=effective_inn,
-            city=city,
-            missing=missing,
-            proxy=proxy,
+    stored_raw = cache_store.lookup("profile:raw", raw_cache_key) if synthesize else None
+
+    if stored_raw is not None:
+        site_data = stored_raw.get("site_data")
+        checko_data = stored_raw.get("checko_data")
+        maps_data = stored_raw.get("maps_data") or {"yandex-maps": [], "2gis": [], "google-maps": []}
+        mentions_data = stored_raw.get("mentions_data")
+        onpage_data = stored_raw.get("onpage_data")
+        discovery_tried = stored_raw.get("discovery_tried") or []
+        sources_log = stored_raw.get("sources_log") or []
+        anchors = (site_data or {}).get("anchors") or {}
+        tasks_module.report_progress("raw_cached", 75)
+    else:
+        # 1. Website collection
+        tasks_module.report_progress("site", 10)
+        site_data = None
+        if url and "site" in enabled:
+            site_data = await fetch_site_pages(
+                url,
+                max_services=max_services,
+                use_llm_triage=synthesize,
+                model=model,
+                routing=routing,
+                budget_usd=_remaining(budget_usd, spent_usd),
+                proxy=proxy,
+                steps=steps,
+            )
+            spent_usd += float(site_data.get("budget_spent_usd") or 0.0)
+            sources_log.extend(site_data.get("sources") or [])
+
+        anchors = (site_data or {}).get("anchors") or {}
+        effective_inn = inn or anchors.get("inn")
+        effective_name = name or anchors.get("company_name")
+        effective_legal = anchors.get("legal_name")
+        domain = urlsplit(normalize_url(url)).netloc.removeprefix("www.") if url else None
+
+        # 2. Discover missing external URLs via serp (up to `max_branches` per map platform)
+        tasks_module.report_progress("discover", 35)
+        explicit_urls: dict[str, list[str]] = {
+            "checko": [checko_url] if checko_url else [],
+            "yandex-maps": [yandex_maps_url] if yandex_maps_url else [],
+            "2gis": [twogis_url] if twogis_url else [],
+            "google-maps": [google_maps_url] if google_maps_url else [],
+        }
+        missing = [
+            key
+            for key in ("checko", "yandex-maps", "2gis", "google-maps")
+            if key in enabled and not explicit_urls[key]
+        ]
+        discovery_tried = []
+        if discover and missing and any((domain, effective_name, effective_legal, effective_inn)):
+            found = await discover_external_urls(
+                domain=domain,
+                company_name=effective_name,
+                legal_name=effective_legal,
+                inn=effective_inn,
+                city=city,
+                missing=missing,
+                max_branches=max_branches,
+                proxy=proxy,
+            )
+            spent_rub += float(found.get("cost_rub") or 0.0)
+            discovery_tried = list(found.get("tried") or [])
+            for key, urls_list in (found.get("urls") or {}).items():
+                explicit_urls[key] = list(urls_list)
+
+        # 3. Fetch external sources (Checko, multi-branch maps, mentions) in parallel
+        tasks_module.report_progress("external_sources", 55)
+        checko_data = None
+        maps_data = {"yandex-maps": [], "2gis": [], "google-maps": []}
+        mentions_data = None
+
+        async def _run_checko() -> tuple[str, list[dict]]:
+            target_list = explicit_urls["checko"]
+            if "checko" not in enabled or (not target_list and not effective_inn):
+                return ("checko", [])
+            res = await checko(
+                target_list[0] if target_list else None,
+                inn=effective_inn if not target_list else None,
+                budget_usd=_remaining(budget_usd, spent_usd),
+                proxy=proxy,
+                steps=steps,
+            )
+            return ("checko", [res])
+
+        async def _run_map_branches(key: str, fn) -> tuple[str, list[dict]]:
+            targets = explicit_urls[key][: max(1, max_branches)]
+            if key not in enabled or not targets:
+                return (key, [])
+            results = await asyncio.gather(
+                *(fn(t, budget_usd=_remaining(budget_usd, spent_usd), proxy=proxy, steps=steps) for t in targets)
+            )
+            return (key, list(results))
+
+        async def _run_mentions() -> tuple[str, list[dict]]:
+            if not discover or "mentions" not in enabled or not any((effective_name, effective_legal, domain)):
+                return ("mentions", [])
+            res = await fetch_mentions(
+                company_name=effective_name,
+                legal_name=effective_legal,
+                domain=domain,
+                city=city,
+                proxy=proxy,
+            )
+            return ("mentions", [res])
+
+        ext_results = await asyncio.gather(
+            _run_checko(),
+            _run_map_branches("yandex-maps", yandex_maps),
+            _run_map_branches("2gis", twogis),
+            _run_map_branches("google-maps", google_maps),
+            _run_mentions(),
         )
-        spent_rub += float(found.get("cost_rub") or 0.0)
-        discovery_tried = list(found.get("tried") or [])
-        for key, discovered_url in (found.get("urls") or {}).items():
-            explicit_urls[key] = discovered_url
+        for key, res_list in ext_results:
+            for res in res_list:
+                spent_usd += float(res.get("budget_spent_usd") or 0.0)
+                spent_rub += float(res.get("cost_rub") or 0.0)
+                if key == "checko":
+                    checko_data = res
+                    sources_log.append(_source_entry(key, str(res.get("url") or effective_inn or ""), res))
+                elif key == "mentions":
+                    mentions_data = res
+                else:
+                    maps_data[key].append(res)
+                    sources_log.append(_source_entry(key, str(res.get("url") or ""), res))
 
-    # 3. Fetch external sources in parallel
-    checko_data: dict | None = None
-    maps_data: dict[str, dict | None] = {"yandex-maps": None, "2gis": None, "google-maps": None}
+        # 4. Optional onpage technical snapshot
+        onpage_data = None
+        if with_onpage and url:
+            tasks_module.report_progress("onpage", 70)
+            onpage_data = await fetch_onpage_data(normalize_url(url))
 
-    async def _run_checko() -> tuple[str, dict | None]:
-        if "checko" not in enabled or (not explicit_urls["checko"] and not effective_inn):
-            return ("checko", None)
-        res = await checko(
-            explicit_urls["checko"],
-            inn=effective_inn if not explicit_urls["checko"] else None,
-            budget_usd=_remaining(budget_usd, spent_usd),
-            proxy=proxy,
-            steps=steps,
-        )
-        return ("checko", res)
-
-    async def _run_map(key: str, fn) -> tuple[str, dict | None]:
-        target = explicit_urls[key]
-        if key not in enabled or not target:
-            return (key, None)
-        res = await fn(target, budget_usd=_remaining(budget_usd, spent_usd), proxy=proxy, steps=steps)
-        return (key, res)
-
-    ext_results = await asyncio.gather(
-        _run_checko(),
-        _run_map("yandex-maps", yandex_maps),
-        _run_map("2gis", twogis),
-        _run_map("google-maps", google_maps),
-    )
-    for key, res in ext_results:
-        if res is None:
-            continue
-        spent_usd += float(res.get("budget_spent_usd") or 0.0)
-        spent_rub += float(res.get("cost_rub") or 0.0)
-        sources_log.append(_source_entry(key, str(explicit_urls[key] or effective_inn or ""), res))
-        if key == "checko":
-            checko_data = res
-        else:
-            maps_data[key] = res
-
-    # 4. Optional onpage technical snapshot
-    onpage_data: dict | None = None
-    if with_onpage and url:
-        onpage_data = await fetch_onpage_data(normalize_url(url))
+        # Store Phase 1 raw data separately so re-synthesis with another model skips crawling
+        if (site_data and site_data.get("ok")) or (checko_data and checko_data.get("ok")):
+            cache_store.save(
+                "profile:raw",
+                raw_cache_key,
+                {
+                    "site_data": site_data,
+                    "checko_data": checko_data,
+                    "maps_data": maps_data,
+                    "mentions_data": mentions_data,
+                    "onpage_data": onpage_data,
+                    "discovery_tried": discovery_tried,
+                    "sources_log": sources_log,
+                },
+            )
 
     # 5. Deterministic Phase 1 profile
     base_profile, conflicts, gaps = _build_deterministic_profile(
         site_data=site_data,
         checko_data=checko_data,
         maps_data=maps_data,
+        mentions_data=mentions_data,
         onpage_data=onpage_data,
         hint_name=name,
         hint_city=city,
@@ -985,16 +1211,19 @@ async def profile(
     # 6. Optional Phase 2 LLM synthesis
     synthesized = False
     if synthesize:
+        tasks_module.report_progress("synthesize", 85)
         raw_bundle = {
             "hints": {"url": url, "name": name, "city": city, "inn": inn},
             "site_pages": (site_data or {}).get("pages") or [],
             "site_anchors": anchors,
             "site_media": (site_data or {}).get("media") or {},
+            "documents": (site_data or {}).get("documents") or [],
             "checko": (checko_data or {}).get("legal") if (checko_data or {}).get("ok") else None,
             "maps": {
-                k: (v.get("card") if v and v.get("ok") else None)
-                for k, v in maps_data.items()
+                k: [item["card"] for item in items if item and item.get("ok") and item.get("card")]
+                for k, items in maps_data.items()
             },
+            "mentions": (mentions_data or {}).get("mentions") or [],
         }
         llm_res = await synthesize_profile(raw_bundle, model=model, routing=routing)
         spent_usd += float(llm_res.get("cost_usd") or 0.0)
@@ -1027,7 +1256,7 @@ async def profile(
     any_ok = bool(
         (site_data and site_data.get("ok"))
         or (checko_data and checko_data.get("ok"))
-        or any(v and v.get("ok") for v in maps_data.values())
+        or any(item and item.get("ok") for items in maps_data.values() for item in items)
     )
     return {
         "ok": any_ok,

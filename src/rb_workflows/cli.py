@@ -132,8 +132,9 @@ def _add_profile_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--name", help="company or brand name hint")
     cmd.add_argument("--city", help="city or region hint for external discovery")
     cmd.add_argument("--inn", help="Russian INN (10 or 12 digits) hint")
-    cmd.add_argument("--sources", help="comma-separated sources: site,checko,yandex-maps,2gis,google-maps")
+    cmd.add_argument("--sources", help="comma-separated sources: site,checko,yandex-maps,2gis,google-maps,mentions")
     cmd.add_argument("--max-services", type=int, default=20, help="maximum core service pages to fetch (default: 20)")
+    cmd.add_argument("--max-branches", type=int, default=3, help="maximum map cards per platform (default: 3)")
     cmd.add_argument("--no-discover", action="store_true", help="do not search for missing Checko/maps URLs via serp")
     cmd.add_argument("--raw", action="store_true", help="skip LLM link triage and synthesis (Phase 1 only)")
     cmd.add_argument("--model", help="model override for `llm json` calls")
@@ -146,6 +147,8 @@ def _add_profile_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--max-age", help="the oldest stored answer to accept, e.g. 7d")
     cmd.add_argument("--submit", action="store_true", help="place the job and answer with its id at once")
     cmd.add_argument("--task", metavar="ID", help="read a submitted task: its state, or the report when it is done")
+    cmd.add_argument("--md", action="store_true", help="print a human-readable Markdown company passport")
+    cmd.add_argument("--out-md", metavar="PATH", help="write the Markdown company passport to a file")
     cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
 
 
@@ -488,8 +491,9 @@ DESCRIBE = {
                     _param("--name", "str"),
                     _param("--city", "str"),
                     _param("--inn", "str"),
-                    _param("--sources", "str", "site,checko,yandex-maps,2gis,google-maps"),
+                    _param("--sources", "str", "site,checko,yandex-maps,2gis,google-maps,mentions"),
                     _param("--max-services", "int", 20),
+                    _param("--max-branches", "int", 3),
                     _param("--no-discover", "boolean", False),
                     _param("--raw", "boolean", False),
                     _param("--model", "str"),
@@ -502,6 +506,8 @@ DESCRIBE = {
                     _param("--max-age", "str"),
                     _param("--submit", "boolean", False),
                     _param("--task", "str"),
+                    _param("--md", "boolean", False),
+                    _param("--out-md", "path"),
                     _JSON_OPTION,
                 ],
             },
@@ -900,6 +906,7 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         "city": args.city,
         "inn": args.inn,
         "max_services": args.max_services,
+        "max_branches": args.max_branches,
         "model": args.model,
         "routing": args.routing,
         "budget_usd": args.budget_usd,
@@ -934,8 +941,19 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         return 0
 
     result = run("profile", payload)
+    if args.out_md:
+        from .profile_md import render_profile_markdown
+
+        out_path = Path(args.out_md).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(render_profile_markdown(result), encoding="utf-8")
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    if args.md:
+        from .profile_md import render_profile_markdown
+
+        print(render_profile_markdown(result))
         return 0 if result["ok"] else 1
     prof = result.get("profile") or {}
     comp = prof.get("company") or {}
@@ -1054,6 +1072,7 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         "city": args.city,
         "inn": args.inn,
         "max_services": args.max_services,
+        "max_branches": args.max_branches,
         "model": args.model,
         "routing": args.routing,
         "budget_usd": args.budget_usd,
@@ -1088,8 +1107,19 @@ def _profile_cmd(args: argparse.Namespace) -> int:
         return 0
 
     result = run("profile", payload)
+    if args.out_md:
+        from .profile_md import render_profile_markdown
+
+        out_path = Path(args.out_md).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(render_profile_markdown(result), encoding="utf-8")
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    if args.md:
+        from .profile_md import render_profile_markdown
+
+        print(render_profile_markdown(result))
         return 0 if result["ok"] else 1
     prof = result.get("profile") or {}
     comp = prof.get("company") or {}

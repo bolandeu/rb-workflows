@@ -27,6 +27,7 @@ def _steps() -> dict[str, list]:
             profile.triage_site_links,
             profile.fetch_site_pages,
             profile.discover_external_urls,
+            profile.fetch_mentions,
             profile.fetch_onpage_data,
             profile.synthesize_profile,
         ],

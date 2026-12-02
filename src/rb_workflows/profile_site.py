@@ -18,6 +18,7 @@ __all__ = [
     "MESSENGER_PATTERNS",
     "SOCIAL_PATTERNS",
     "extract_anchors",
+    "extract_documents_and_interactive",
     "extract_json_ld",
     "extract_link_snapshot",
     "extract_media",
@@ -112,6 +113,13 @@ IMAGE_NOISE_RE = re.compile(
     r"(?:mc\.yandex|doubleclick|facebook\.com/tr|google-analytics|pixel|spacer|blank|1x1|favicon|sprite|arrow|chevron)",
     re.IGNORECASE,
 )
+DOC_EXT_RE = re.compile(r"\.(pdf|docx?|xlsx?|pptx?)(?:\?|$)", re.IGNORECASE)
+VIDEO_URL_RE = re.compile(
+    r"(?:youtube\.com/embed/|youtu\.be/|rutube\.ru/play/embed/|vk\.com/video_ext|vkvideo\.ru|vimeo\.com/video/|dzen\.ru/embed/)",
+    re.IGNORECASE,
+)
+CALC_RE = re.compile(r"(?:calc|kalkul|калькулятор|расч[её]т стоимост|рассчитать)", re.IGNORECASE)
+QUIZ_RE = re.compile(r"(?:quiz|marquiz|квиз|пройдите тест|подбор)", re.IGNORECASE)
 
 
 def normalize_url(url: str) -> str:
@@ -181,6 +189,8 @@ class _LinkAndMetaParser(HTMLParser):
         self.og_site_name: str | None = None
         self.og_image: str | None = None
         self.images: list[dict] = []
+        self.videos: list[str] = []
+        self.forms_count: int = 0
         self.tables: list[list[list[str]]] = []
         self._in_table = False
         self._current_table: list[list[str]] = []
@@ -227,6 +237,12 @@ class _LinkAndMetaParser(HTMLParser):
                         "zone": self._zone(),
                     }
                 )
+        elif tag in {"iframe", "video", "source"}:
+            src = (attr_map.get("src") or attr_map.get("data-src") or "").strip()
+            if src and (VIDEO_URL_RE.search(src) or tag in {"video", "source"}):
+                self.videos.append(src)
+        elif tag == "form":
+            self.forms_count += 1
         elif tag == "table":
             self._in_table = True
             self._current_table = []
@@ -401,6 +417,85 @@ def extract_media(pages: list[dict], *, limit_per_bucket: int = 30) -> dict:
                 buckets[bucket].append({"url": resolved, "alt": img["alt"] or None, "page_url": page_url})
 
     return {"logo": logo, "og_image": og_image, **buckets}
+
+
+def _classify_doc_kind(url: str, title: str) -> str:
+    haystack = f"{url} {title}".lower()
+    if PRICE_RE.search(haystack):
+        return "price"
+    if any(k in haystack for k in ("present", "презентац", "каталог", "буклет", "кп")):
+        return "presentation"
+    if any(k in haystack for k in ("rekvizit", "карточк", "реквизит", "устав")):
+        return "requisites"
+    if any(k in haystack for k in ("dogovor", "contract", "оферт", "договор")):
+        return "contract"
+    if any(k in haystack for k in ("cert", "sertif", "licen", "сертификат", "лиценз", "допуск")):
+        return "certificate"
+    return "other"
+
+
+def extract_documents_and_interactive(pages: list[dict], *, limit: int = 40) -> dict:
+    """Extract downloadable documents (PDF/DOCX/XLSX), embedded videos, and interactive widgets from pages."""
+    documents: list[dict] = []
+    seen_docs: set[str] = set()
+    videos: list[dict] = []
+    seen_videos: set[str] = set()
+    calculator_urls: list[str] = []
+    has_quiz = False
+    forms_count = 0
+
+    for page in pages:
+        page_url = normalize_url(str(page.get("url") or ""))
+        html = str(page.get("html") or "")
+        if not html or not page_url:
+            continue
+        parser = _LinkAndMetaParser()
+        parser.feed(html)
+        forms_count += parser.forms_count
+        if QUIZ_RE.search(html):
+            has_quiz = True
+        if CALC_RE.search(page_url) and page_url not in calculator_urls:
+            calculator_urls.append(page_url)
+
+        for item in parser.links:
+            href = item["href"]
+            if href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            resolved = normalize_url(urljoin(page_url + "/", href))
+            if not resolved:
+                continue
+            if CALC_RE.search(f"{resolved} {item['text']}") and resolved not in calculator_urls:
+                calculator_urls.append(resolved)
+            m = DOC_EXT_RE.search(resolved)
+            if m and resolved not in seen_docs and len(documents) < limit:
+                seen_docs.add(resolved)
+                title = item["text"] or urlsplit(resolved).path.rsplit("/", 1)[-1]
+                documents.append(
+                    {
+                        "url": resolved,
+                        "title": title[:160],
+                        "ext": m.group(1).lower(),
+                        "kind": _classify_doc_kind(resolved, title),
+                        "page_url": page_url,
+                    }
+                )
+
+        for raw_vid in parser.videos:
+            resolved = urljoin(page_url + "/", raw_vid)
+            if resolved.startswith(("http://", "https://")) and resolved not in seen_videos and len(videos) < limit:
+                seen_videos.add(resolved)
+                videos.append({"url": resolved, "page_url": page_url})
+
+    return {
+        "documents": documents,
+        "videos": videos,
+        "interactive": {
+            "has_calculator": bool(calculator_urls),
+            "calculator_urls": calculator_urls[:10],
+            "has_quiz": has_quiz,
+            "forms_count": forms_count,
+        },
+    }
 
 
 def extract_page_content_images(page_url: str, html: str, *, limit: int = 15) -> list[dict]:
