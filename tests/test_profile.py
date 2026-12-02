@@ -367,7 +367,7 @@ async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None
     assert res["profile"]["offerings"]["services"][0]["stages"] == ["Замер", "Смета", "Ремонт"]
     assert res["profile"]["reputation"]["platforms"]["yandex_maps"]["rating"] == 4.9
     assert res["profile"]["reputation"]["summary"]["pros"] == ["Укладываются в срок"]
-    assert res["cost"]["usd"] == 0.017
+    assert res["cost"]["usd"] == 0.047
     assert res["cost"]["rub"] == 0.18
     md = render_profile_markdown(res)
     assert "# РемСтрой" in md

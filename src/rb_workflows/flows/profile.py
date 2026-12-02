@@ -1004,25 +1004,173 @@ def _pack_bundle_for_llm(raw_bundle: dict, *, max_chars: int = MAX_TOTAL_LLM_CHA
     return json.dumps({**core, "site_pages": packed_pages}, ensure_ascii=False)[:max_chars]
 
 
+COMPANY_PART_SCHEMA: dict = {
+    "type": "object",
+    "required": ["company", "legal", "contacts", "conflicts", "gaps"],
+    "properties": {
+        "company": PROFILE_SCHEMA["properties"]["company"],
+        "legal": PROFILE_SCHEMA["properties"]["legal"],
+        "contacts": PROFILE_SCHEMA["properties"]["contacts"],
+        "conflicts": PROFILE_SCHEMA["properties"]["conflicts"],
+        "gaps": PROFILE_SCHEMA["properties"]["gaps"],
+    },
+}
+OFFERINGS_PART_SCHEMA: dict = {
+    "type": "object",
+    "required": ["offerings"],
+    "properties": {"offerings": PROFILE_SCHEMA["properties"]["offerings"]},
+}
+REPUTATION_PART_SCHEMA: dict = {
+    "type": "object",
+    "required": ["reputation", "site_reviews"],
+    "properties": {
+        "reputation": PROFILE_SCHEMA["properties"]["reputation"],
+        "site_reviews": PROFILE_SCHEMA["properties"]["company"]["properties"]["site_reviews"],
+    },
+}
+
+COMPANY_PART_PROMPT = (
+    "Ты аналитик данных о компаниях. На входе — Checko, контакты и корпоративные страницы сайта (о компании, история, "
+    "команда, кейсы, FAQ, сертификаты). Собери строго фактологические блоки company, legal, contacts, conflicts и gaps "
+    "в JSON по схеме. Ничего не выдумывай. Максимально полно сохрани хронологию истории (history), УТП, цифры, команду, "
+    "кейсы, FAQ, лицензии/сертификаты. Расхождения между источниками вынеси в conflicts, пробелы — в gaps."
+)
+OFFERINGS_PART_PROMPT = (
+    "Ты аналитик услуг и тарифов. На входе — страницы ключевых услуг и прайс-лист компании. "
+    "Для КАЖДОЙ переданной услуги извлеки: name, url (точный URL из входа), summary, price, usps[], stages[], "
+    "timeline, guarantees[], faq[]. Также сведи все найденные тарифы и цены в price_list[]. Ничего не выдумывай."
+)
+REPUTATION_PART_PROMPT = (
+    "Ты аналитик репутации. На входе — отзывы с Яндекс Карт, 2ГИС, Google Maps, страницы отзывов сайта и упоминания "
+    "(Zoon, Yell, hh.ru, DreamJob и др.). Собери выжимку pros[] и cons[] в reputation.summary и ключевые отзывы с сайта "
+    "в site_reviews[]. Ничего не выдумывай."
+)
+
+
 @task
 async def synthesize_profile(raw_bundle: dict, *, model: str | None = None, routing: str | None = None) -> dict:
-    """Synthesize the raw collected bundle into a strict JSON profile using `llm json` (rb-llmkit / 9router)."""
-    serialized = _pack_bundle_for_llm(raw_bundle)
-    res = await asyncio.to_thread(
-        _run_llm_json,
-        serialized,
-        PROFILE_SCHEMA,
-        SYNTHESIS_SYSTEM_PROMPT,
-        tag="wf=profile",
-        model=model,
-        routing=routing,
-    )
-    if not res.get("ok"):
-        return res
-    data = res.get("data")
-    if not isinstance(data, dict) or "company" not in data:
-        return {"ok": False, "reason": "llm_invalid_shape", "data": None, "cost_usd": res["cost_usd"]}
-    return res
+    """Synthesize the profile via 3 parallel focused LLM calls (company/legal, offerings/prices, reputation/reviews)."""
+    pages = list(raw_bundle.get("site_pages") or [])
+    corp_pages = [p for p in pages if p.get("role") in CORPORATE_ROLES or p.get("role") == "home"]
+    svc_pages = [p for p in pages if p.get("role") in {"service", "menu", "delivery"}]
+    price_pages = [p for p in pages if p.get("role") == "price"]
+    review_pages = [p for p in pages if p.get("role") == "reviews"]
+
+    maps_clean = {k: _strip_raw_excerpt(v) for k, v in (raw_bundle.get("maps") or {}).items()}
+    company_payload = json.dumps(
+        {
+            "hints": raw_bundle.get("hints"),
+            "checko": _strip_raw_excerpt(raw_bundle.get("checko")),
+            "site_anchors": raw_bundle.get("site_anchors"),
+            "site_media": raw_bundle.get("site_media"),
+            "documents": raw_bundle.get("documents"),
+            "maps_addresses": [
+                {
+                    "platform": k,
+                    "name": c.get("name"),
+                    "address": c.get("address"),
+                    "working_hours": c.get("working_hours"),
+                    "phones": c.get("phones"),
+                    "url": c.get("url"),
+                }
+                for k, cards in maps_clean.items()
+                for c in (cards if isinstance(cards, list) else [])
+                if isinstance(c, dict)
+            ],
+            "corporate_pages": [
+                {**p, "text": str(p.get("text") or "")[:4500]} for p in corp_pages if p.get("role") != "reviews"
+            ],
+        },
+        ensure_ascii=False,
+    )[:45_000]
+
+    reputation_payload = json.dumps(
+        {
+            "maps": maps_clean,
+            "mentions": raw_bundle.get("mentions") or [],
+            "site_review_pages": [{**p, "text": str(p.get("text") or "")[:5000]} for p in review_pages],
+        },
+        ensure_ascii=False,
+    )[:30_000]
+
+    # Split service pages into batches of at most 10 so every service gets rich USP/stages extraction without truncation
+    svc_batches: list[list[dict]] = [svc_pages[i : i + 10] for i in range(0, len(svc_pages), 10)] or [[]]
+    price_rows = (raw_bundle.get("site_anchors") or {}).get("price_rows") or []
+
+    async def _call(payload: str, schema: dict, prompt: str, tag: str) -> dict:
+        return await asyncio.to_thread(
+            _run_llm_json, payload, schema, prompt, tag=tag, model=model, routing=routing
+        )
+
+    jobs = [
+        _call(company_payload, COMPANY_PART_SCHEMA, COMPANY_PART_PROMPT, "wf=profile-company"),
+        _call(reputation_payload, REPUTATION_PART_SCHEMA, REPUTATION_PART_PROMPT, "wf=profile-reputation"),
+    ]
+    for idx, batch in enumerate(svc_batches):
+        off_payload = json.dumps(
+            {
+                "price_rows": price_rows if idx == 0 else [],
+                "price_pages": [{**p, "text": str(p.get("text") or "")[:4500]} for p in price_pages] if idx == 0 else [],
+                "service_pages": [{**p, "text": str(p.get("text") or "")[:2200]} for p in batch],
+            },
+            ensure_ascii=False,
+        )[:38_000]
+        jobs.append(_call(off_payload, OFFERINGS_PART_SCHEMA, OFFERINGS_PART_PROMPT, f"wf=profile-offerings-{idx + 1}"))
+
+    results = await asyncio.gather(*jobs)
+    comp_res, rep_res, *off_results = results
+    total_cost = sum(float(r.get("cost_usd") or 0.0) for r in results)
+
+    merged: dict = {}
+    reasons: list[str] = []
+
+    if comp_res.get("ok") and isinstance(comp_res.get("data"), dict):
+        cd = comp_res["data"]
+        for key in ("company", "legal", "contacts", "conflicts", "gaps"):
+            if key in cd:
+                merged[key] = cd[key]
+    else:
+        reasons.append(f"company:{comp_res.get('reason')}")
+
+    # Merge offerings across batches
+    merged_categories: list[str] = []
+    merged_services: list[dict] = []
+    merged_prices: list[dict] = []
+    any_off_ok = False
+    for idx, ores in enumerate(off_results):
+        if ores.get("ok") and isinstance(ores.get("data"), dict):
+            off = ores["data"].get("offerings")
+            if isinstance(off, dict):
+                any_off_ok = True
+                for cat in off.get("categories") or []:
+                    if cat not in merged_categories:
+                        merged_categories.append(cat)
+                merged_services.extend(s for s in (off.get("services") or []) if isinstance(s, dict))
+                merged_prices.extend(pr for pr in (off.get("price_list") or []) if isinstance(pr, dict))
+        else:
+            reasons.append(f"offerings-{idx + 1}:{ores.get('reason')}")
+    if any_off_ok:
+        merged["offerings"] = {
+            "categories": merged_categories,
+            "services": merged_services,
+            "price_list": merged_prices,
+        }
+
+    if rep_res.get("ok") and isinstance(rep_res.get("data"), dict):
+        rd = rep_res["data"]
+        if isinstance(rd.get("reputation"), dict):
+            merged["reputation"] = rd["reputation"]
+        if isinstance(rd.get("site_reviews"), list) and rd["site_reviews"]:
+            if isinstance(merged.get("company"), dict):
+                merged["company"]["site_reviews"] = rd["site_reviews"]
+            else:
+                merged["site_reviews"] = rd["site_reviews"]
+    else:
+        reasons.append(f"reputation:{rep_res.get('reason')}")
+
+    if not merged:
+        return {"ok": False, "reason": "; ".join(reasons) or "llm_failed", "data": None, "cost_usd": round(total_cost, 6)}
+    return {"ok": True, "reason": "; ".join(reasons) or None, "data": merged, "cost_usd": round(total_cost, 6)}
 
 
 def _dedupe(items: list[str]) -> list[str]:
