@@ -446,7 +446,9 @@ def _compact_page(doc: dict, role: str) -> dict:
         "h1": doc.get("h1"),
         "description": doc.get("description"),
         "text": (doc.get("text") or doc.get("markdown") or "")[:MAX_PAGE_TEXT_FOR_LLM],
-        "images": extract_page_content_images(page_url, str(doc.get("html") or "")),
+        "images": extract_page_content_images(
+            page_url, str(doc.get("html") or ""), markdown=str(doc.get("markdown") or "")
+        ),
     }
 
 

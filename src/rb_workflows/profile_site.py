@@ -94,7 +94,7 @@ SOCIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dzen", re.compile(r"https?://(?:www\.)?dzen\.ru/[A-Za-z0-9_.-]+", re.IGNORECASE)),
     ("ok", re.compile(r"https?://(?:www\.)?ok\.ru/[A-Za-z0-9_./-]+", re.IGNORECASE)),
     ("rutube", re.compile(r"https?://(?:www\.)?rutube\.ru/channel/[A-Za-z0-9_.-]+", re.IGNORECASE)),
-    ("instagram", re.compile(r"https?://(?:www\.)?instagram\.com/[A-Za-z0-9_.-]+", re.IGNORECASE)),
+    ("instagram", re.compile(r"https?://(?:www\.)?instagram\.com/(?!p/|reel/|reels/|explore/|stories/)[A-Za-z0-9_.-]{2,}", re.IGNORECASE)),
     ("facebook", re.compile(r"https?://(?:www\.|m\.)?facebook\.com/[A-Za-z0-9_.-]+", re.IGNORECASE)),
     ("tiktok", re.compile(r"https?://(?:www\.)?tiktok\.com/@[A-Za-z0-9_.-]+", re.IGNORECASE)),
     ("linkedin", re.compile(r"https?://(?:www\.)?linkedin\.com/(?:company|in)/[A-Za-z0-9_.-]+", re.IGNORECASE)),
@@ -105,7 +105,7 @@ SOCIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("twitter", re.compile(r"https?://(?:www\.)?(?:twitter\.com|x\.com)/[A-Za-z0-9_.-]+", re.IGNORECASE)),
 )
 MESSENGER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("telegram", re.compile(r"https?://(?:t\.me|telegram\.me)/[A-Za-z0-9_+.-]+", re.IGNORECASE)),
+    ("telegram", re.compile(r"https?://(?:t\.me|telegram\.me)/(?:s/)?[A-Za-z0-9_+.-]{3,}", re.IGNORECASE)),
     ("whatsapp", re.compile(r"https?://(?:wa\.me/[0-9]+|api\.whatsapp\.com/send\?[^\s\"'<>]+)", re.IGNORECASE)),
     ("viber", re.compile(r"(?:https?://(?:invite\.)?viber\.com/[^\s\"'<>]+|viber://chat\?[^\s\"'<>]+)", re.IGNORECASE)),
     ("max", re.compile(r"https?://(?:www\.)?max\.ru/[A-Za-z0-9_.-]+", re.IGNORECASE)),
@@ -260,7 +260,13 @@ class _LinkAndMetaParser(HTMLParser):
         elif tag == "link" and "alternate" in attr_map.get("rel", "").lower() and attr_map.get("hreflang") and attr_map.get("href"):
             self.alternates.append({"lang": attr_map["hreflang"].strip().lower(), "href": attr_map["href"].strip()})
         elif tag == "img":
-            src = (attr_map.get("src") or attr_map.get("data-src") or attr_map.get("data-original") or "").strip()
+            src = (
+                attr_map.get("src")
+                or attr_map.get("data-lazy-src")
+                or attr_map.get("data-src")
+                or attr_map.get("data-original")
+                or ""
+            ).strip()
             if src and not src.startswith("data:"):
                 self.images.append(
                     {
@@ -579,30 +585,46 @@ def extract_documents_and_interactive(pages: list[dict], *, limit: int = 40) -> 
     }
 
 
-def extract_page_content_images(page_url: str, html: str, *, limit: int = 15) -> list[dict]:
-    """Extract graphical asset links strictly from the content zone (`body`), excluding header/nav/footer and logos."""
+MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
+
+
+def extract_page_content_images(page_url: str, html: str, *, markdown: str = "", limit: int = 15) -> list[dict]:
+    """Extract graphical asset links strictly from the content zone (`body`) and markdown fallback."""
     base = normalize_url(page_url)
-    if not html or not base:
+    if (not html and not markdown) or not base:
         return []
-    parser = _LinkAndMetaParser()
-    parser.feed(html)
     images: list[dict] = []
     seen: set[str] = set()
-    for img in parser.images:
-        if img["zone"] != "body":
-            continue
-        resolved = urljoin(base + "/", img["src"])
-        if not resolved.startswith(("http://", "https://")) or resolved in seen:
-            continue
-        if IMAGE_NOISE_RE.search(resolved):
-            continue
-        haystack = f"{resolved} {img['alt']} {img['cls_id']}".lower()
-        if "logo" in haystack or "лого" in haystack:
-            continue
-        seen.add(resolved)
-        images.append({"url": resolved, "alt": img["alt"] or None})
-        if len(images) >= limit:
-            break
+    if html:
+        parser = _LinkAndMetaParser()
+        parser.feed(html)
+        for img in parser.images:
+            if img["zone"] != "body":
+                continue
+            resolved = urljoin(base + "/", img["src"])
+            if not resolved.startswith(("http://", "https://")) or resolved in seen:
+                continue
+            if IMAGE_NOISE_RE.search(resolved):
+                continue
+            haystack = f"{resolved} {img['alt']} {img['cls_id']}".lower()
+            if "logo" in haystack or "лого" in haystack:
+                continue
+            seen.add(resolved)
+            images.append({"url": resolved, "alt": img["alt"] or None})
+            if len(images) >= limit:
+                return images
+    if markdown and len(images) < limit:
+        for alt, raw_url in MD_IMAGE_RE.findall(markdown):
+            resolved = raw_url.strip()
+            if resolved in seen or IMAGE_NOISE_RE.search(resolved):
+                continue
+            haystack = f"{resolved} {alt}".lower()
+            if "logo" in haystack or "лого" in haystack:
+                continue
+            seen.add(resolved)
+            images.append({"url": resolved, "alt": alt.strip() or None})
+            if len(images) >= limit:
+                break
     return images
 
 
