@@ -502,11 +502,12 @@ async def fetch_site_pages(
 
     home_final = home_doc.get("final_url") or homepage
     home_html = str(home_doc.get("html") or "")
-    links_info = extract_site_links(home_final, home_html)
+    home_md = str(home_doc.get("markdown") or "")
+    links_info = extract_site_links(home_final, home_html, markdown=home_md)
     language_versions = extract_language_versions(home_final, home_html)
     key_links: dict[str, str] = links_info["key_links"]
     menu_links: list[dict] = links_info["menu_links"]
-    link_snapshot = extract_link_snapshot(home_final, home_html)
+    link_snapshot = extract_link_snapshot(home_final, home_html, markdown=home_md)
 
     triaged_corporate: list[dict] = []
     triaged_services: list[str] = []
@@ -573,6 +574,7 @@ async def fetch_site_pages(
                 found = select_service_links(
                     hub.get("final_url") or homepage,
                     str(hub.get("html") or ""),
+                    markdown=str(hub.get("markdown") or ""),
                     existing_urls=seen_urls,
                     max_services=max_services - len(service_urls),
                 )
@@ -948,13 +950,19 @@ def _build_deterministic_profile(
     }
 
     services: list[dict] = []
+    about_excerpts: list[str] = []
+    cases_items: list[dict] = []
+    site_reviews_items: list[dict] = []
+    faq_items: list[dict] = []
     for page in (site_data or {}).get("pages") or []:
-        if page.get("role") == "service":
+        role = page.get("role")
+        if role in {"service", "menu", "delivery"}:
+            summary = page.get("description") or (str(page.get("text") or "")[:300].strip() or None)
             services.append(
                 {
                     "name": page.get("h1") or page.get("title") or page.get("url"),
                     "url": page.get("url"),
-                    "summary": page.get("description"),
+                    "summary": summary,
                     "price": None,
                     "usps": [],
                     "stages": [],
@@ -964,6 +972,21 @@ def _build_deterministic_profile(
                     "images": list(page.get("images") or []),
                 }
             )
+        elif role == "about" and page.get("text"):
+            about_excerpts.append(str(page["text"])[:1500].strip())
+        elif role == "cases" and page.get("text"):
+            cases_items.append(
+                {
+                    "title": page.get("h1") or page.get("title") or page.get("url"),
+                    "url": page.get("url"),
+                    "summary": str(page["text"])[:600].strip(),
+                    "images": list(page.get("images") or []),
+                }
+            )
+        elif role == "reviews" and page.get("text"):
+            site_reviews_items.append({"url": page.get("url"), "excerpt": str(page["text"])[:1000].strip()})
+        elif role == "faq" and page.get("text"):
+            faq_items.append({"url": page.get("url"), "excerpt": str(page["text"])[:1000].strip()})
 
     company_name = (
         hint_name
@@ -1003,7 +1026,7 @@ def _build_deterministic_profile(
                 (p.get("description") for p in ((site_data or {}).get("pages") or []) if p.get("role") == "home"),
                 None,
             ),
-            "history": None,
+            "history": "\n\n".join(about_excerpts) or None,
             "industry": legal.get("okved_main"),
             "founded_year": None,
             "geography": [hint_city] if hint_city else [],
@@ -1013,9 +1036,9 @@ def _build_deterministic_profile(
             "team": [],
             "clients_and_partners": [],
             "certificates": site_media.get("certificates") or [],
-            "cases": [],
-            "faq": [],
-            "site_reviews": [],
+            "cases": cases_items,
+            "faq": faq_items,
+            "site_reviews": site_reviews_items,
         },
         "legal": legal,
         "offerings": {

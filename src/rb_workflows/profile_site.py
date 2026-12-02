@@ -335,11 +335,12 @@ def _classify_section(url: str, text: str) -> str | None:
     return None
 
 
-def extract_site_links(homepage_url: str, html: str, *, max_menu: int = 12) -> dict:
-    """Extract main menu links, key service/footer pages, price links, and service hub links from homepage HTML."""
+def extract_site_links(homepage_url: str, html: str, *, markdown: str = "", max_menu: int = 16) -> dict:
+    """Extract main menu links, key service/footer pages, price links, and service hub links from HTML + markdown."""
     base = normalize_url(homepage_url)
     parser = _LinkAndMetaParser()
     parser.feed(html or "")
+    all_links = [*parser.links, *_extract_markdown_links(markdown)]
 
     menu_links: list[dict] = []
     key_links: dict[str, str] = {}
@@ -347,7 +348,7 @@ def extract_site_links(homepage_url: str, html: str, *, max_menu: int = 12) -> d
     service_hub_links: list[str] = []
     seen_menu: set[str] = {base}
 
-    for item in parser.links:
+    for item in all_links:
         href = item["href"]
         if href.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
@@ -428,14 +429,15 @@ def extract_language_versions(homepage_url: str, html: str) -> list[dict]:
     return versions
 
 
-def extract_link_snapshot(homepage_url: str, html: str, *, limit: int = 150) -> list[dict]:
-    """Return a deduplicated snapshot of all internal links on a page for one-shot LLM triage."""
+def extract_link_snapshot(homepage_url: str, html: str, *, markdown: str = "", limit: int = 150) -> list[dict]:
+    """Return a deduplicated snapshot of all internal links on a page (HTML + markdown) for one-shot LLM triage."""
     base = normalize_url(homepage_url)
     parser = _LinkAndMetaParser()
     parser.feed(html or "")
+    all_links = [*parser.links, *_extract_markdown_links(markdown)]
     snapshot: list[dict] = []
     seen: set[str] = {base}
-    for item in parser.links:
+    for item in all_links:
         href = item["href"]
         if href.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
@@ -586,6 +588,17 @@ def extract_documents_and_interactive(pages: list[dict], *, limit: int = 40) -> 
 
 
 MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)")
+MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]{0,140})\]\(([^)\s]+)\)")
+
+
+def _extract_markdown_links(markdown: str) -> list[dict]:
+    """Extract links from markdown (`[text](url)`), which is never truncated by 200KB of inline CSS/JS."""
+    if not markdown:
+        return []
+    return [
+        {"href": href.strip(), "text": re.sub(r"\s+", " ", text).strip(), "zone": "body"}
+        for text, href in MD_LINK_RE.findall(markdown)
+    ]
 
 
 def extract_page_content_images(page_url: str, html: str, *, markdown: str = "", limit: int = 15) -> list[dict]:
@@ -637,21 +650,24 @@ def select_service_links(
     base_url: str,
     html: str,
     *,
+    markdown: str = "",
     existing_urls: set[str] | None = None,
     max_services: int = 20,
-    max_per_prefix: int = 3,
+    programmatic_threshold: int = 6,
 ) -> list[str]:
-    """Select up to `max_services` core service URLs, preferring depth-1 pages and capping programmatic clusters."""
+    """Select up to `max_services` core service URLs, preferring depth-1 pages and dropping programmatic SEO clusters."""
     base = normalize_url(base_url)
     skip = {normalize_url(u) for u in (existing_urls or set())}
     skip.add(base)
     parser = _LinkAndMetaParser()
     parser.feed(html or "")
+    all_links = [*parser.links, *_extract_markdown_links(markdown)]
 
     depth1: list[str] = []
     deeper: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for item in parser.links:
+    prefix_totals: dict[str, int] = {}
+    for item in all_links:
         href = item["href"]
         if href.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
@@ -667,29 +683,28 @@ def select_service_links(
         if not path_parts or len(path_parts) > 3:
             continue
         section = _classify_section(resolved, text)
-        if section in {"contacts", "about", "requisites", "policy", "reviews", "delivery", "licenses"}:
+        if section in {"contacts", "about", "team", "faq", "requisites", "policy", "reviews", "cases", "clients", "delivery", "licenses"}:
             continue
         seen.add(resolved)
         if len(path_parts) == 1:
             depth1.append(resolved)
         else:
+            prefix_totals[path_parts[0]] = prefix_totals.get(path_parts[0], 0) + 1
             if not text or len(text) < 3:
                 continue
             deeper.append((path_parts[0], resolved))
 
-    # Prefer top-level service pages; for deeper pages, cap per-prefix to avoid programmatic SEO clusters
-    # unless the base page itself is that prefix (e.g. a dedicated /uslugi/ hub page).
+    # Any depth-2+ prefix with >= `programmatic_threshold` child links on a homepage is a programmatic SEO cluster
+    # (e.g. `/kontejnernye-perevozki/elektrokarnizy`, `.../khalaty`, ...): drop it unless we are on a `/uslugi` hub.
     base_parts = [seg for seg in urlsplit(base).path.split("/") if seg]
     hub_prefix = base_parts[0] if len(base_parts) == 1 else None
     selected: list[str] = list(depth1[:max_services])
-    prefix_counts: dict[str, int] = {}
     for prefix, candidate in deeper:
         if len(selected) >= max_services:
             break
-        cap = max_services if hub_prefix and prefix == hub_prefix else max_per_prefix
-        if prefix_counts.get(prefix, 0) >= cap:
+        is_dedicated_hub = bool(hub_prefix and prefix == hub_prefix)
+        if not is_dedicated_hub and prefix_totals.get(prefix, 0) >= programmatic_threshold:
             continue
-        prefix_counts[prefix] = prefix_counts.get(prefix, 0) + 1
         selected.append(candidate)
     return selected
 

@@ -65,6 +65,21 @@ async def twogis(
             "budget_spent_usd": round(spent, 6),
         }
     card = parse_map_document("2gis", url, doc)
+    # 2GIS keeps reviews on the `/tab/reviews` sub-tab rather than the main firm card
+    if (
+        (card.get("reviews_count") or 0) > 0
+        and not card.get("reviews")
+        and "/tab/reviews" not in card["url"]
+    ):
+        reviews_url = card["url"].rstrip("/") + "/tab/reviews"
+        rem = max(0.0, round(budget_usd - spent, 6)) if budget_usd is not None else None
+        rev_fetched = await fetch_twogis_page(reviews_url, budget_usd=rem, proxy=proxy, steps=steps)
+        spent += float(rev_fetched.get("budget_spent_usd") or 0.0)
+        rev_doc = (rev_fetched.get("documents") or [{}])[0]
+        if rev_doc.get("ok"):
+            rev_card = parse_map_document("2gis", reviews_url, rev_doc)
+            if rev_card.get("reviews"):
+                card["reviews"] = rev_card["reviews"]
     return {
         "ok": True,
         "platform": "2gis",

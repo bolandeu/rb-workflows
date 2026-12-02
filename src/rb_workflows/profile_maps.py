@@ -108,24 +108,67 @@ def _parse_int(value: object) -> int | None:
     return None
 
 
-def _extract_reviews_from_text(text: str, *, limit: int = 30) -> list[dict]:
-    """Extract plausible review paragraphs from plain text or markdown when JSON-LD has none."""
+YANDEX_REVIEW_RE = re.compile(
+    r"(?P<author>[А-ЯЁа-яёA-Za-z0-9_.\- ]{2,40}?)\s+(?:Знаток города[^\n]{0,30}?\s+)?Подписаться\s+"
+    r"(?P<date>\d{1,2}\s+[а-яё]+(?:\s+\d{4})?)\s+"
+    r"(?P<text>.+?)(?=\s+(?:Посмотреть ответ организации|Посмотреть все \d+ отзыв|Написать отзыв|Оцените это место)|$)",
+    re.DOTALL,
+)
+TWOGIS_DATE_REVIEW_RE = re.compile(
+    r"(?P<date>\d{1,2}\s+[а-яё]+\s+\d{4})\s*\n+(?P<text>[^\n]{25,1200})",
+    re.IGNORECASE,
+)
+AD_NOISE_RE = re.compile(
+    r"(?:ПАО Сбербанк|Генеральная лицензия Банка России|ОГРН \d{13}|cookie|политика конфиденциальности|"
+    r"пользовательское соглашение|скачать приложение|на карте,\s*[^,]+—\s*2ГИС)",
+    re.IGNORECASE,
+)
+
+
+def _extract_yandex_reviews(body: str, *, limit: int = 30) -> list[dict]:
+    """Extract structured reviews (author, date, text) from Yandex Maps card text."""
     reviews: list[dict] = []
     seen: set[str] = set()
-    for block in re.split(r"\n{2,}", text):
-        cleaned = re.sub(r"\s+", " ", block).strip()
-        if len(cleaned) < 50 or len(cleaned) > 1200:
+    start_m = re.search(r"\d+\s+отзыв(?:ов|а)?\s+По умолчанию", body, re.IGNORECASE)
+    chunk = body[start_m.end() :] if start_m else body
+    for part in re.split(r"Посмотреть ответ организации", chunk):
+        m = YANDEX_REVIEW_RE.search(part)
+        if not m:
             continue
-        if any(
-            skip in cleaned.lower()
-            for skip in ("cookie", "политика конфиденциальности", "пользовательское соглашение", "войти", "скачать приложение")
-        ):
+        text = re.sub(r"\s+", " ", m.group("text")).strip(" \t\r\n0123456789")
+        if len(text) < 15 or AD_NOISE_RE.search(text):
             continue
-        key = cleaned[:80].lower()
+        key = text[:80].lower()
         if key in seen:
             continue
         seen.add(key)
-        reviews.append({"author": None, "rating": None, "date": None, "text": cleaned})
+        author = re.sub(r"^(?:[A-ZА-ЯЁ]\s+)+", "", m.group("author").strip()).strip()
+        reviews.append(
+            {
+                "author": author or None,
+                "rating": None,
+                "date": m.group("date").strip(),
+                "text": text[:1500],
+            }
+        )
+        if len(reviews) >= limit:
+            break
+    return reviews
+
+
+def _extract_2gis_reviews(body: str, *, limit: int = 30) -> list[dict]:
+    """Extract only real dated reviews from 2GIS `/tab/reviews` text, never page headers or ads."""
+    reviews: list[dict] = []
+    seen: set[str] = set()
+    for m in TWOGIS_DATE_REVIEW_RE.finditer(body):
+        text = re.sub(r"\s+", " ", m.group("text")).strip()
+        if len(text) < 20 or AD_NOISE_RE.search(text):
+            continue
+        key = text[:80].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        reviews.append({"author": None, "rating": None, "date": m.group("date").strip(), "text": text[:1500]})
         if len(reviews) >= limit:
             break
     return reviews
@@ -262,7 +305,10 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
             messengers[key] = found.group(0).rstrip(".,;)\"'")
 
     if not reviews and body:
-        reviews = _extract_reviews_from_text(body)
+        if platform == "yandex_maps":
+            reviews = _extract_yandex_reviews(body)
+        elif platform == "2gis":
+            reviews = _extract_2gis_reviews(body)
 
     final_url = str(doc.get("final_url") or url)
     coordinates = extract_coordinates(final_url, html, ld_objects)
