@@ -101,6 +101,17 @@ DISCOVERY_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 
+def _branch_dedup_key(platform: str, url: str) -> str:
+    """Unique branch identifier so Yandex Maps orgs under different slugs (`.../109388099714/`) deduplicate."""
+    if platform == "yandex-maps":
+        m = re.search(r"/maps/org/[^/]+/(\d+)", url, re.IGNORECASE)
+        if m:
+            return f"ym:{m.group(1)}"
+    if platform == "2gis":
+        m = re.search(r"/firm/(\d+)", url, re.IGNORECASE)
+        if m:
+            return f"2gis:{m.group(1)}"
+    return url
 def _canonical_map_url(platform: str, url: str) -> str:
     """Strip sub-tab suffixes (`/gallery/`, `/reviews/`, `/tab/prices`) so branch cards deduplicate cleanly."""
     if platform == "yandex-maps":
@@ -640,6 +651,7 @@ async def discover_external_urls(
         pattern = DISCOVERY_PATTERNS[platform]
         limit = 1 if platform == "checko" else max(1, max_branches)
         found_urls: list[str] = []
+        seen_keys: set[str] = set()
         for query, engine in attempts:
             res = await serp_impl(query, top=10, engine=engine, proxy=proxy)
             cost_rub += float(res.get("cost") or 0.0)
@@ -651,7 +663,9 @@ async def discover_external_urls(
                 if not pattern.match(raw_url):
                     continue
                 canon = _canonical_map_url(platform, raw_url)
-                if canon not in found_urls:
+                dedup_key = _branch_dedup_key(platform, canon)
+                if dedup_key not in seen_keys:
+                    seen_keys.add(dedup_key)
                     found_urls.append(canon)
                 if len(found_urls) >= limit:
                     break
@@ -685,7 +699,7 @@ async def fetch_mentions(
 
     for kind, query in (
         ("reviews", f'"{label}"{city_part} отзывы'),
-        ("hh", f"site:hh.ru/employer {label}"),
+        ("hh", f'site:hh.ru/employer "{label}"'),
     ):
         res = await serp_impl(query, top=10, engine="yandex", proxy=proxy)
         cost_rub += float(res.get("cost") or 0.0)

@@ -202,13 +202,13 @@ def test_media_and_link_snapshot_extraction() -> None:
 
     svc_html = """
     <html><body>
-      <header><img src="/img/header-logo.png" alt="Logo" /></header>
-      <main>
+      <div class="header"><div class="inner"><img src="/img/header-logo.png" alt="Logo" /></div></div>
+      <div class="content">
         <img src="/img/avia-cargo.jpg" alt="Авиадоставка грузов" />
         <img src="/img/avia-scheme.png" alt="Схема доставки" />
         <img src="https://mc.yandex.ru/watch/1" alt="" />
-      </main>
-      <footer><img src="/img/footer-badge.png" alt="Badge" /></footer>
+      </div>
+      <div class="footer"><img src="/img/footer-badge.png" alt="Badge" /></div>
     </body></html>
     """
     content_imgs = extract_page_content_images("https://remstroy.ru/avia", svc_html)

@@ -180,7 +180,7 @@ class _LinkAndMetaParser(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.zone_stack: list[str] = []
+        self.zone_stack: list[tuple[str, str]] = []
         self.links: list[dict] = []
         self._current_link: dict | None = None
         self.json_ld: list[str] = []
@@ -198,7 +198,7 @@ class _LinkAndMetaParser(HTMLParser):
         self._current_cell: list[str] | None = None
 
     def _zone(self) -> str:
-        for zone in reversed(self.zone_stack):
+        for _tag, zone in reversed(self.zone_stack):
             if zone in {"header", "nav", "footer"}:
                 return zone
         return "body"
@@ -209,11 +209,16 @@ class _LinkAndMetaParser(HTMLParser):
         role = attr_map.get("role", "").lower()
         cls_id = f"{attr_map.get('class', '')} {attr_map.get('id', '')}".lower()
         if tag in {"header", "nav", "footer"}:
-            self.zone_stack.append(tag)
-        elif role in {"navigation", "banner"} or re.search(r"\b(?:header|navbar|main-menu|top-menu|nav-menu)\b", cls_id):
-            self.zone_stack.append("nav")
-        elif role == "contentinfo" or re.search(r"\bfooter\b", cls_id):
-            self.zone_stack.append("footer")
+            self.zone_stack.append((tag, tag))
+        elif tag in {"div", "section", "ul"} and (
+            role in {"navigation", "banner"} or re.search(r"\b(?:header|navbar|main-menu|top-menu|nav-menu)\b", cls_id)
+        ):
+            self.zone_stack.append((tag, "nav"))
+        elif tag in {"div", "section"} and (role == "contentinfo" or re.search(r"\bfooter\b", cls_id)):
+            self.zone_stack.append((tag, "footer"))
+        elif self.zone_stack and tag in {"div", "section", "ul"}:
+            # Track nested container tags so closing `</div>` pops only the matching level
+            self.zone_stack.append((tag, self.zone_stack[-1][1]))
         elif tag == "a" and attr_map.get("href"):
             fallback = (attr_map.get("aria-label") or attr_map.get("title") or "").strip()
             self._current_link = {"href": attr_map["href"].strip(), "text": [], "fallback": fallback, "zone": self._zone()}
@@ -253,7 +258,7 @@ class _LinkAndMetaParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
-        if tag in {"header", "nav", "footer"} and self.zone_stack and self.zone_stack[-1] == tag:
+        if self.zone_stack and self.zone_stack[-1][0] == tag:
             self.zone_stack.pop()
         elif tag == "a" and self._current_link is not None:
             text = re.sub(r"\s+", " ", "".join(self._current_link["text"])).strip() or self._current_link["fallback"]
