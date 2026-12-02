@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import platformdirs
 from wmill import task, workflow
 
 from .. import cache as cache_store
@@ -329,6 +330,28 @@ SYNTHESIS_SYSTEM_PROMPT = (
 )
 
 
+def _override_routing_model(model: str, routing: str | None) -> tuple[str | None, str | None]:
+    """When `--model` is given and `routing.json` already defines `chain`, inject `[model]` into routing JSON."""
+    raw_src: str | None = routing
+    if not raw_src:
+        import os
+
+        env_path = os.environ.get("LLMKIT_ROUTING_FILE")
+        candidate = Path(env_path).expanduser() if env_path else (platformdirs.user_config_path("llmkit") / "routing.json")
+        if candidate.is_file():
+            raw_src = str(candidate)
+    if not raw_src:
+        return routing, model
+    try:
+        data = json.loads(raw_src) if raw_src.lstrip().startswith("{") else json.loads(Path(raw_src).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return routing, model
+    if isinstance(data, dict):
+        data["chain"] = [model]
+        return json.dumps(data, ensure_ascii=False), None
+    return routing, model
+
+
 def _run_llm_json(
     payload_text: str,
     schema: dict,
@@ -342,6 +365,9 @@ def _run_llm_json(
     with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
         json.dump(schema, fh, ensure_ascii=False)
         schema_path = Path(fh.name)
+
+    if model:
+        routing, model = _override_routing_model(model, routing)
 
     argv = [
         "llm",
