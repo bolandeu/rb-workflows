@@ -58,7 +58,8 @@ SERVICE_HUB_RE = re.compile(
 KEY_SECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("price", PRICE_RE),
     ("contacts", re.compile(r"(?:contact|kontakt|kontact|контакт|адрес|филиал|офис)", re.IGNORECASE)),
-    ("about", re.compile(r"(?:about|o-kompanii|company|history|istoriy|о компании|о нас|история|миссия)", re.IGNORECASE)),
+    ("about", re.compile(r"(?:about|o-kompanii|company|о компании|о нас|миссия)", re.IGNORECASE)),
+    ("history", re.compile(r"(?:history|istoriy|история)", re.IGNORECASE)),
     ("team", re.compile(r"(?:team|komand|sotrudnik|rukovodstv|команда|сотрудник|руководств|специалист)", re.IGNORECASE)),
     ("faq", re.compile(r"(?:faq|chavo|vopros|чаво|вопрос[\s-]*ответ|частые вопросы)", re.IGNORECASE)),
     ("requisites", re.compile(r"(?:rekvizit|requisite|legal|jurid|реквизит|юридическ)", re.IGNORECASE)),

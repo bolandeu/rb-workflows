@@ -82,6 +82,7 @@ CORE_SECTION_ORDER = (
     "price",
     "services",
     "about",
+    "history",
     "team",
     "faq",
     "contacts",
@@ -972,7 +973,7 @@ def _build_deterministic_profile(
                     "images": list(page.get("images") or []),
                 }
             )
-        elif role == "about" and page.get("text"):
+        elif role in {"about", "history"} and page.get("text"):
             about_excerpts.append(str(page["text"])[:1500].strip())
         elif role == "cases" and page.get("text"):
             cases_items.append(
