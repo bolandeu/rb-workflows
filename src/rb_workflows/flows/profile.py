@@ -129,8 +129,8 @@ def _canonical_map_url(platform: str, url: str) -> str:
 
 LLM_TIMEOUT = 150.0
 ONPAGE_TIMEOUT = 120.0
-MAX_PAGE_TEXT_FOR_LLM = 2500
-MAX_TOTAL_LLM_CHARS = 32_000
+MAX_PAGE_TEXT_FOR_LLM = 3000
+MAX_TOTAL_LLM_CHARS = 80_000
 
 LINK_TRIAGE_SCHEMA: dict = {
     "type": "object",
@@ -953,12 +953,23 @@ async def fetch_onpage_data(url: str) -> dict:
     return {"ok": True, "reason": None, "data": envelope}
 
 
+def _strip_raw_excerpt(obj: object) -> object:
+    if isinstance(obj, dict):
+        return {k: v for k, v in obj.items() if k != "raw_excerpt"}
+    if isinstance(obj, list):
+        return [_strip_raw_excerpt(x) for x in obj]
+    return obj
+
+
 def _pack_bundle_for_llm(raw_bundle: dict, *, max_chars: int = MAX_TOTAL_LLM_CHARS) -> str:
     """Budget LLM context by priority so Checko, maps, anchors, and corporate pages are never truncated by services."""
+    maps_clean = {
+        k: _strip_raw_excerpt(v) for k, v in (raw_bundle.get("maps") or {}).items()
+    }
     core = {
         "hints": raw_bundle.get("hints"),
-        "checko": raw_bundle.get("checko"),
-        "maps": raw_bundle.get("maps"),
+        "checko": _strip_raw_excerpt(raw_bundle.get("checko")),
+        "maps": maps_clean,
         "mentions": raw_bundle.get("mentions"),
         "site_anchors": raw_bundle.get("site_anchors"),
         "site_media": raw_bundle.get("site_media"),
