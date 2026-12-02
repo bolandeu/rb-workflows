@@ -21,6 +21,7 @@ __all__ = [
     "extract_json_ld",
     "extract_link_snapshot",
     "extract_media",
+    "extract_page_content_images",
     "extract_price_rows",
     "extract_site_links",
     "is_excluded_url",
@@ -400,6 +401,33 @@ def extract_media(pages: list[dict], *, limit_per_bucket: int = 30) -> dict:
                 buckets[bucket].append({"url": resolved, "alt": img["alt"] or None, "page_url": page_url})
 
     return {"logo": logo, "og_image": og_image, **buckets}
+
+
+def extract_page_content_images(page_url: str, html: str, *, limit: int = 15) -> list[dict]:
+    """Extract graphical asset links strictly from the content zone (`body`), excluding header/nav/footer and logos."""
+    base = normalize_url(page_url)
+    if not html or not base:
+        return []
+    parser = _LinkAndMetaParser()
+    parser.feed(html)
+    images: list[dict] = []
+    seen: set[str] = set()
+    for img in parser.images:
+        if img["zone"] != "body":
+            continue
+        resolved = urljoin(base + "/", img["src"])
+        if not resolved.startswith(("http://", "https://")) or resolved in seen:
+            continue
+        if IMAGE_NOISE_RE.search(resolved):
+            continue
+        haystack = f"{resolved} {img['alt']} {img['cls_id']}".lower()
+        if "logo" in haystack or "лого" in haystack:
+            continue
+        seen.add(resolved)
+        images.append({"url": resolved, "alt": img["alt"] or None})
+        if len(images) >= limit:
+            break
+    return images
 
 
 def _looks_programmatic_geo(url: str) -> bool:

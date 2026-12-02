@@ -20,6 +20,7 @@ from rb_workflows.profile_site import (
     extract_anchors,
     extract_link_snapshot,
     extract_media,
+    extract_page_content_images,
     extract_site_links,
     is_excluded_url,
     select_service_links,
@@ -196,6 +197,23 @@ def test_media_and_link_snapshot_extraction() -> None:
     assert media["og_image"] == "https://remstroy.ru/img/og.jpg"
     assert any(img["url"] == "https://remstroy.ru/img/cert-sro.jpg" for img in media["certificates"])
     assert not any("mc.yandex.ru" in img["url"] for bucket in ("certificates", "cases", "team", "company", "services", "other") for img in media[bucket])
+
+    svc_html = """
+    <html><body>
+      <header><img src="/img/header-logo.png" alt="Logo" /></header>
+      <main>
+        <img src="/img/avia-cargo.jpg" alt="Авиадоставка грузов" />
+        <img src="/img/avia-scheme.png" alt="Схема доставки" />
+        <img src="https://mc.yandex.ru/watch/1" alt="" />
+      </main>
+      <footer><img src="/img/footer-badge.png" alt="Badge" /></footer>
+    </body></html>
+    """
+    content_imgs = extract_page_content_images("https://remstroy.ru/avia", svc_html)
+    assert content_imgs == [
+        {"url": "https://remstroy.ru/img/avia-cargo.jpg", "alt": "Авиадоставка грузов"},
+        {"url": "https://remstroy.ru/img/avia-scheme.png", "alt": "Схема доставки"},
+    ]
 
 
 def test_checko_and_map_parsers() -> None:

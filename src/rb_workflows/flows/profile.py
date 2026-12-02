@@ -33,6 +33,7 @@ from ..profile_site import (
     extract_anchors,
     extract_link_snapshot,
     extract_media,
+    extract_page_content_images,
     extract_site_links,
     normalize_url,
     select_service_links,
@@ -196,6 +197,16 @@ PROFILE_SCHEMA: dict = {
                             "timeline": {"type": ["string", "null"]},
                             "guarantees": {"type": "array", "items": {"type": "string"}},
                             "faq": {"type": "array", "items": {"type": "string"}},
+                            "images": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "url": {"type": "string"},
+                                        "alt": {"type": ["string", "null"]},
+                                    },
+                                },
+                            },
                         },
                     },
                 },
@@ -383,13 +394,15 @@ def _remaining(budget_usd: float | None, spent: float) -> float | None:
 
 
 def _compact_page(doc: dict, role: str) -> dict:
+    page_url = str(doc.get("final_url") or doc.get("url") or "")
     return {
-        "url": doc.get("final_url") or doc.get("url"),
+        "url": page_url,
         "role": role,
         "title": doc.get("title"),
         "h1": doc.get("h1"),
         "description": doc.get("description"),
         "text": (doc.get("text") or doc.get("markdown") or "")[:MAX_PAGE_TEXT_FOR_LLM],
+        "images": extract_page_content_images(page_url, str(doc.get("html") or "")),
     }
 
 
@@ -749,6 +762,7 @@ def _build_deterministic_profile(
                     "timeline": None,
                     "guarantees": [],
                     "faq": [],
+                    "images": list(page.get("images") or []),
                 }
             )
 
@@ -990,6 +1004,17 @@ async def profile(
             for section in ("company", "legal", "offerings", "contacts"):
                 if isinstance(merged.get(section), dict):
                     base_profile[section] = merged[section]
+            # Deterministically attach content-zone images by service URL so LLM never drops or invents URLs
+            images_by_url = {
+                normalize_url(str(p.get("url") or "")): list(p.get("images") or [])
+                for p in ((site_data or {}).get("pages") or [])
+                if p.get("url")
+            }
+            for svc in (base_profile.get("offerings") or {}).get("services") or []:
+                if isinstance(svc, dict):
+                    svc_url = normalize_url(str(svc.get("url") or ""))
+                    if svc_url in images_by_url and not svc.get("images"):
+                        svc["images"] = images_by_url[svc_url]
             if isinstance(merged.get("reputation"), dict) and isinstance(merged["reputation"].get("summary"), dict):
                 base_profile["reputation"]["summary"] = merged["reputation"]["summary"]
             if isinstance(merged.get("conflicts"), list):
