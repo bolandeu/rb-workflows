@@ -187,42 +187,98 @@ PROFILE_SCHEMA: dict = {
         "company": {
             "type": "object",
             "properties": {
-                "name": {"type": ["string", "null"]},
-                "short_description": {"type": ["string", "null"]},
-                "history": {"type": ["string", "null"]},
-                "industry": {"type": ["string", "null"]},
-                "founded_year": {"type": ["integer", "null"]},
+                "name": {"type": "string"},
+                "short_description": {"type": "string"},
+                "history": {"type": "string"},
+                "industry": {"type": "string"},
+                "founded_year": {"type": "integer"},
                 "geography": {"type": "array", "items": {"type": "string"}},
                 "target_audience": {"type": "array", "items": {"type": "string"}},
                 "usps": {"type": "array", "items": {"type": "string"}},
                 "facts_and_numbers": {"type": "array", "items": {"type": "string"}},
-                "team": {"type": "array", "items": {"type": "object"}},
+                "team": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "role": {"type": "string"},
+                        },
+                    },
+                },
                 "clients_and_partners": {"type": "array", "items": {"type": "string"}},
-                "certificates": {"type": "array", "items": {"type": "object"}},
-                "cases": {"type": "array", "items": {"type": "object"}},
-                "faq": {"type": "array", "items": {"type": "object"}},
-                "site_reviews": {"type": "array", "items": {"type": "object"}},
+                "certificates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "image_url": {"type": "string"},
+                        },
+                    },
+                },
+                "cases": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "summary": {"type": "string"},
+                            "url": {"type": "string"},
+                        },
+                    },
+                },
+                "faq": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "answer": {"type": "string"},
+                        },
+                    },
+                },
+                "site_reviews": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "author": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                    },
+                },
             },
         },
         "legal": {
             "type": "object",
             "properties": {
-                "full_name": {"type": ["string", "null"]},
-                "short_name": {"type": ["string", "null"]},
-                "inn": {"type": ["string", "null"]},
-                "ogrn": {"type": ["string", "null"]},
-                "kpp": {"type": ["string", "null"]},
-                "status": {"type": ["string", "null"]},
-                "registration_date": {"type": ["string", "null"]},
-                "director": {"type": ["string", "null"]},
-                "legal_address": {"type": ["string", "null"]},
-                "okved_main": {"type": ["string", "null"]},
+                "full_name": {"type": "string"},
+                "short_name": {"type": "string"},
+                "inn": {"type": "string"},
+                "ogrn": {"type": "string"},
+                "kpp": {"type": "string"},
+                "status": {"type": "string"},
+                "registration_date": {"type": "string"},
+                "director": {"type": "string"},
+                "legal_address": {"type": "string"},
+                "okved_main": {"type": "string"},
                 "okved_extra": {"type": "array", "items": {"type": "string"}},
-                "authorized_capital": {"type": ["string", "null"]},
-                "employees": {"type": ["integer", "null"]},
-                "financials": {"type": "array", "items": {"type": "object"}},
+                "authorized_capital": {"type": "string"},
+                "employees": {"type": "integer"},
+                "financials": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "year": {"type": "integer"},
+                            "revenue": {"type": "string"},
+                            "profit": {"type": "string"},
+                        },
+                    },
+                },
                 "licenses": {"type": "array", "items": {"type": "string"}},
-                "source_url": {"type": ["string", "null"]},
+                "source_url": {"type": "string"},
             },
         },
         "offerings": {
@@ -235,24 +291,14 @@ PROFILE_SCHEMA: dict = {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string"},
-                            "url": {"type": ["string", "null"]},
-                            "summary": {"type": ["string", "null"]},
-                            "price": {"type": ["string", "null"]},
+                            "url": {"type": "string"},
+                            "summary": {"type": "string"},
+                            "price": {"type": "string"},
                             "usps": {"type": "array", "items": {"type": "string"}},
                             "stages": {"type": "array", "items": {"type": "string"}},
-                            "timeline": {"type": ["string", "null"]},
+                            "timeline": {"type": "string"},
                             "guarantees": {"type": "array", "items": {"type": "string"}},
                             "faq": {"type": "array", "items": {"type": "string"}},
-                            "images": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "url": {"type": "string"},
-                                        "alt": {"type": ["string", "null"]},
-                                    },
-                                },
-                            },
                         },
                     },
                 },
@@ -261,11 +307,11 @@ PROFILE_SCHEMA: dict = {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "category": {"type": ["string", "null"]},
+                            "category": {"type": "string"},
                             "item": {"type": "string"},
                             "price": {"type": "string"},
-                            "unit": {"type": ["string", "null"]},
-                            "source_url": {"type": ["string", "null"]},
+                            "unit": {"type": "string"},
+                            "source_url": {"type": "string"},
                         },
                     },
                 },
@@ -282,13 +328,33 @@ PROFILE_SCHEMA: dict = {
                         "type": "object",
                         "properties": {
                             "address": {"type": "string"},
-                            "working_hours": {"type": ["string", "null"]},
-                            "source_url": {"type": ["string", "null"]},
+                            "working_hours": {"type": "string"},
+                            "source_url": {"type": "string"},
                         },
                     },
                 },
-                "messengers": {"type": "object"},
-                "socials": {"type": "object"},
+                "messengers": {
+                    "type": "object",
+                    "properties": {
+                        "telegram": {"type": "string"},
+                        "whatsapp": {"type": "string"},
+                        "viber": {"type": "string"},
+                        "max": {"type": "string"},
+                    },
+                },
+                "socials": {
+                    "type": "object",
+                    "properties": {
+                        "vk": {"type": "string"},
+                        "youtube": {"type": "string"},
+                        "dzen": {"type": "string"},
+                        "rutube": {"type": "string"},
+                        "ok": {"type": "string"},
+                        "instagram": {"type": "string"},
+                        "tenchat": {"type": "string"},
+                        "vc": {"type": "string"},
+                    },
+                },
             },
         },
         "reputation": {
@@ -309,7 +375,16 @@ PROFILE_SCHEMA: dict = {
                 "type": "object",
                 "properties": {
                     "field": {"type": "string"},
-                    "values": {"type": "array", "items": {"type": "object"}},
+                    "values": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "value": {"type": "string"},
+                                "source": {"type": "string"},
+                            },
+                        },
+                    },
                 },
             },
         },
@@ -352,6 +427,27 @@ def _override_routing_model(model: str, routing: str | None) -> tuple[str | None
     return routing, model
 
 
+def _extract_json_from_text(text: str) -> dict | None:
+    """Parse a JSON object from raw model text, stripping optional ```json ... ``` fences."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+                return parsed if isinstance(parsed, dict) else None
+            except ValueError:
+                return None
+    return None
+
+
 def _run_llm_json(
     payload_text: str,
     schema: dict,
@@ -361,34 +457,21 @@ def _run_llm_json(
     model: str | None = None,
     routing: str | None = None,
 ) -> dict:
-    """Shared sync helper for calling `llm json` with a temporary JSON Schema file."""
+    """Call `llm json --schema` and fall back to `llm ask --json` when a gateway combo drops `response_format`."""
+    if model:
+        routing, model = _override_routing_model(model, routing)
+
     with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
         json.dump(schema, fh, ensure_ascii=False)
         schema_path = Path(fh.name)
 
-    if model:
-        routing, model = _override_routing_model(model, routing)
-
-    argv = [
-        "llm",
-        "json",
-        "--schema",
-        str(schema_path),
-        "--system",
-        system_prompt,
-        "--max-tokens",
-        "8192",
-        "--timeout",
-        "120",
-        "--tag",
-        tag,
-        "--json",
-    ]
+    base_flags = ["--max-tokens", "8192", "--timeout", "120", "--tag", tag, "--json"]
     if routing:
-        argv.extend(["--routing", routing])
+        base_flags.extend(["--routing", routing])
     if model:
-        argv.extend(["-m", model])
+        base_flags.extend(["-m", model])
 
+    argv = ["llm", "json", "--schema", str(schema_path), "--system", system_prompt, "--no-retry", *base_flags]
     try:
         done = subprocess.run(  # noqa: S603 — fixed `llm json` CLI invocation without shell
             argv,
@@ -405,21 +488,50 @@ def _run_llm_json(
     finally:
         schema_path.unlink(missing_ok=True)
 
+    cost = 0.0
     try:
         envelope = json.loads(done.stdout)
+        cost += float(envelope.get("cost_total") or 0.0)
+        if done.returncode == 0 and envelope.get("ok", True):
+            data = envelope.get("data") if isinstance(envelope.get("data"), dict) else envelope
+            if isinstance(data, dict):
+                return {"ok": True, "reason": None, "data": data, "cost_usd": cost}
     except ValueError:
-        return {"ok": False, "reason": f"llm_not_json:{done.returncode}", "data": None, "cost_usd": 0.0}
+        envelope = {}
 
-    cost = float(envelope.get("cost_total") or 0.0)
-    if done.returncode != 0 or not envelope.get("ok", True):
-        err = envelope.get("error")
-        reason = err.get("code") if isinstance(err, dict) else f"llm_exit:{done.returncode}"
+    # Fallback: `llm ask --json` with the JSON Schema embedded in the system prompt (works on every 9router combo)
+    ask_system = (
+        f"{system_prompt}\n\nВерни ТОЛЬКО валидный JSON-объект без пояснений и без markdown-обёртки, "
+        f"строго соответствующий JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}"
+    )
+    ask_argv = ["llm", "ask", "--system", ask_system, *base_flags]
+    try:
+        ask_done = subprocess.run(  # noqa: S603 — fixed `llm ask` CLI invocation without shell
+            ask_argv,
+            input=payload_text,
+            capture_output=True,
+            text=True,
+            timeout=LLM_TIMEOUT,
+            check=False,
+        )
+    except FileNotFoundError:
+        return {"ok": False, "reason": "llm_not_installed", "data": None, "cost_usd": cost}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "llm_timeout", "data": None, "cost_usd": cost}
+
+    try:
+        ask_env = json.loads(ask_done.stdout)
+    except ValueError:
+        return {"ok": False, "reason": f"llm_not_json:{ask_done.returncode}", "data": None, "cost_usd": cost}
+    cost += float(ask_env.get("cost_total") or 0.0)
+    if ask_done.returncode != 0 or not ask_env.get("ok", True):
+        err = ask_env.get("error")
+        reason = err.get("code") if isinstance(err, dict) else f"llm_exit:{ask_done.returncode}"
         return {"ok": False, "reason": str(reason), "data": None, "cost_usd": cost}
-
-    data = envelope.get("data") if isinstance(envelope.get("data"), dict) else envelope
-    if not isinstance(data, dict):
+    parsed = _extract_json_from_text(str(ask_env.get("text") or ""))
+    if not parsed:
         return {"ok": False, "reason": "llm_invalid_shape", "data": None, "cost_usd": cost}
-    return {"ok": True, "reason": None, "data": data, "cost_usd": cost}
+    return {"ok": True, "reason": None, "data": parsed, "cost_usd": cost}
 
 
 @task
