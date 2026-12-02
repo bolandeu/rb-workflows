@@ -126,10 +126,10 @@ def _canonical_map_url(platform: str, url: str) -> str:
         return m.group(1) if m else url
     return url
 
-LLM_TIMEOUT = 180.0
+LLM_TIMEOUT = 150.0
 ONPAGE_TIMEOUT = 120.0
-MAX_PAGE_TEXT_FOR_LLM = 3500
-MAX_TOTAL_LLM_CHARS = 65_000
+MAX_PAGE_TEXT_FOR_LLM = 2500
+MAX_TOTAL_LLM_CHARS = 32_000
 
 LINK_TRIAGE_SCHEMA: dict = {
     "type": "object",
@@ -350,6 +350,10 @@ def _run_llm_json(
         str(schema_path),
         "--system",
         system_prompt,
+        "--max-tokens",
+        "8192",
+        "--timeout",
+        "120",
         "--tag",
         tag,
         "--json",
