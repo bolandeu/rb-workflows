@@ -465,7 +465,7 @@ def _run_llm_json(
         json.dump(schema, fh, ensure_ascii=False)
         schema_path = Path(fh.name)
 
-    base_flags = ["--max-tokens", "8192", "--timeout", "120", "--tag", tag, "--json"]
+    base_flags = ["--max-tokens", "16384", "--timeout", "120", "--tag", tag, "--json"]
     if routing:
         base_flags.extend(["--routing", routing])
     if model:
