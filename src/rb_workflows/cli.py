@@ -17,6 +17,7 @@ from . import cache as cache_store
 from .flows.checko import checko
 from .flows.google_maps import google_maps
 from .flows.profile import profile
+from .flows.reviews import reviews
 from .flows.twogis import twogis
 from .flows.web_fetch import web_fetch
 from .flows.web_search import web_search
@@ -29,6 +30,7 @@ WORKFLOWS = {
     "web-fetch": web_fetch,
     "web-search": web_search,
     "profile": profile,
+    "reviews": reviews,
     "checko": checko,
     "yandex-maps": yandex_maps,
     "2gis": twogis,
@@ -152,10 +154,37 @@ def _add_profile_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
 
 
+def _add_reviews_args(cmd: argparse.ArgumentParser) -> None:
+    """The input of `reviews`: maps + third-party review sites with include (`--sources`) and exclude (`--exclude`)."""
+    cmd.add_argument("--input", help='JSON object with the workflow input, e.g. {"name": "Ост-терминал", "sources": ["yandex-maps", "2gis"]}')
+    cmd.add_argument("--name", help="company / brand name to search reviews for")
+    cmd.add_argument("--url", help="optional company website URL (used for brand matching)")
+    cmd.add_argument("--city", help="optional city hint, e.g. Москва")
+    cmd.add_argument(
+        "--sources",
+        "--only",
+        dest="sources",
+        help="comma-separated sources to include (supports -name to subtract): "
+        "yandex-maps,2gis,google-maps,zoon,flamp,yell,otzovik,irecommend,dreamjob,pravda-sotrudnikov,prodoctorov,spravker,cataloxy,orgpage,gmstar,tulp,retwork",
+    )
+    cmd.add_argument("--exclude", help="comma-separated sources to exclude, e.g. dreamjob,pravda-sotrudnikov,google-maps")
+    cmd.add_argument("--yandex-maps", dest="yandex_maps_url", help="explicit Yandex Maps card URL")
+    cmd.add_argument("--2gis", dest="twogis_url", help="explicit 2GIS card URL")
+    cmd.add_argument("--google-maps", dest="google_maps_url", help="explicit Google Maps card URL")
+    cmd.add_argument("--max-branches", type=int, help="max map branches per platform (default: 3)")
+    cmd.add_argument("--steps", nargs="+", help="limit the web-fetch cascade, e.g. --steps spider exa")
+    cmd.add_argument("--budget-usd", type=float, help="spend ceiling for the run")
+    cmd.add_argument("--proxy", help="proxy for every step (overrides the key's own binding)")
+    cmd.add_argument("--force", action="store_true", help="ignore the stored answer and ask the services again")
+    cmd.add_argument("--max-age", help="the oldest stored answer to accept, e.g. 7d")
+    cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
+
+
 WORKFLOW_ARGS = {
     "web-fetch": _add_fetch_args,
     "web-search": _add_search_args,
     "profile": _add_profile_args,
+    "reviews": _add_reviews_args,
     "checko": _add_checko_args,
     "yandex-maps": _add_map_args,
     "2gis": _add_map_args,
@@ -166,6 +195,7 @@ WORKFLOW_HELP = {
     "web-fetch": "fetch pages through the waterfall of services",
     "web-search": "information on a topic from several search sources",
     "profile": "public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps",
+    "reviews": "collect company reviews across maps and review sites (supports --sources and --exclude)",
     "checko": "fetch and parse a company legal card from checko.ru",
     "yandex-maps": "fetch and parse an organization card from Yandex Maps",
     "2gis": "fetch and parse an organization card from 2GIS",
@@ -386,6 +416,7 @@ Commands:
   web-fetch fetch pages through the waterfall of services
   web-search information on a topic from several search sources
   profile   public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps
+  reviews   collect company reviews across maps and review sites (supports --sources and --exclude)
   checko    fetch and parse a company legal card from checko.ru
   yandex-maps fetch and parse an organization card from Yandex Maps
   2gis      fetch and parse an organization card from 2GIS
@@ -508,6 +539,28 @@ DESCRIBE = {
                     _param("--task", "str"),
                     _param("--md", "boolean", False),
                     _param("--out-md", "path"),
+                    _JSON_OPTION,
+                ],
+            },
+            {
+                "name": "reviews",
+                "description": "collect company reviews across maps and third-party review sites with --sources / --exclude filters",
+                "options": [
+                    _param("--input", "path"),
+                    _param("--name", "str"),
+                    _param("--url", "str"),
+                    _param("--city", "str"),
+                    _param("--sources", "str"),
+                    _param("--exclude", "str"),
+                    _param("--yandex-maps", "str"),
+                    _param("--2gis", "str"),
+                    _param("--google-maps", "str"),
+                    _param("--max-branches", "int", 3),
+                    _param("--steps", "str", multiple=True),
+                    _param("--budget-usd", "float"),
+                    _param("--proxy", "str"),
+                    _param("--force", "boolean", False),
+                    _param("--max-age", "str"),
                     _JSON_OPTION,
                 ],
             },
@@ -758,6 +811,8 @@ def _workflow(name: str, args: argparse.Namespace) -> int:
         return _checko_cmd(args)
     if name in {"yandex-maps", "2gis", "google-maps"}:
         return _map_cmd(name, args)
+    if name == "reviews":
+        return _reviews_cmd(args)
     return _profile_cmd(args)
 
 
@@ -964,6 +1019,53 @@ def _profile_cmd(args: argparse.Namespace) -> int:
     print(f"{comp.get('name') or payload.get('url') or 'profile'} (INN {legal.get('inn') or '-'})")
     print(f"services: {len(offerings.get('services') or [])}, price_list: {len(offerings.get('price_list') or [])}")
     print(f"conflicts: {len(result.get('conflicts') or [])}, gaps: {len(result.get('gaps') or [])}")
+    cost = result.get("cost") or {}
+    print(f"spent: ${cost.get('usd', 0):.4f}, {cost.get('rub', 0):.2f} RUB", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+def _reviews_cmd(args: argparse.Namespace) -> int:
+    """`reviews`: collect reviews across maps and review sites with --sources / --exclude."""
+    payload: dict = _payload(args)
+    flags = {
+        "name": args.name,
+        "url": args.url,
+        "city": args.city,
+        "yandex_maps_url": args.yandex_maps_url,
+        "twogis_url": args.twogis_url,
+        "google_maps_url": args.google_maps_url,
+        "max_branches": args.max_branches,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if args.sources:
+        payload["sources"] = [item.strip() for item in args.sources.split(",") if item.strip()]
+    if args.exclude:
+        payload["exclude"] = [item.strip() for item in args.exclude.split(",") if item.strip()]
+    if not any(payload.get(k) for k in ("name", "url", "yandex_maps_url", "twogis_url", "google_maps_url")):
+        _invalid("nothing to collect: pass --name, --url, --yandex-maps, --2gis, --google-maps, or --input")
+    try:
+        result = run("reviews", payload)
+    except ValueError as exc:
+        _invalid(str(exc))
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    summary = result.get("summary") or {}
+    print(
+        f"reviews: {summary.get('total_reviews', 0)} total across {summary.get('platforms_found', 0)} platform(s) "
+        f"({', '.join(result.get('sources_used') or [])})"
+    )
+    for plat in result.get("platforms") or []:
+        print(
+            f"  {plat.get('source')}: {plat.get('name') or plat.get('url')} — "
+            f"rating {plat.get('rating') or '-'}, count {plat.get('reviews_count') or '-'}, "
+            f"parsed {len(plat.get('reviews') or [])}"
+        )
     cost = result.get("cost") or {}
     print(f"spent: ${cost.get('usd', 0):.4f}, {cost.get('rub', 0):.2f} RUB", file=sys.stderr)
     return 0 if result["ok"] else 1

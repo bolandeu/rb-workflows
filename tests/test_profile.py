@@ -495,3 +495,68 @@ def test_yandex_and_review_site_parsers() -> None:
     assert len(ps_parsed["reviews"]) == 1
     assert ps_parsed["reviews"][0]["date"] == "16.10.2026"
     assert "Белая зарплата" in ps_parsed["reviews"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_reviews_workflow_include_and_exclude(monkeypatch) -> None:
+    from rb_workflows.flows import reviews as reviews_flow
+
+    active, excluded = reviews_flow.resolve_review_sources(["yandex", "2гис"])
+    assert active == ["yandex-maps", "2gis"]
+    assert "zoon" in excluded
+
+    active2, excluded2 = reviews_flow.resolve_review_sources(None, ["dreamjob", "google"])
+    assert "yandex-maps" in active2
+    assert "dreamjob" in excluded2 and "google-maps" in excluded2
+
+    active3, _ = reviews_flow.resolve_review_sources(["-dreamjob", "-pravda"])
+    assert "dreamjob" not in active3 and "pravda-sotrudnikov" not in active3 and "yandex-maps" in active3
+
+    async def fake_serp(query: str, **_kwargs) -> dict:
+        if "yandex.ru/maps" in query:
+            return {"ok": True, "results": [{"url": "https://yandex.ru/maps/org/remstroy/123/", "title": "РемСтрой"}], "cost": 0.02}
+        if "zoon.ru" in query:
+            return {"ok": True, "results": [{"url": "https://zoon.ru/msk/org/remstroy/", "title": "РемСтрой"}], "cost": 0.02}
+        return {"ok": True, "results": [], "cost": 0.02}
+
+    async def fake_ym(url: str, **_kwargs) -> dict:
+        return {
+            "ok": True,
+            "platform": "yandex_maps",
+            "url": url,
+            "card": {
+                "name": "РемСтрой",
+                "url": url,
+                "rating": 4.8,
+                "reviews_count": 12,
+                "address": "Москва",
+                "reviews": [{"author": "Иван", "rating": None, "date": "4 июля", "text": "Отличный ремонт без задержек."}],
+            },
+            "budget_spent_usd": 0.0,
+        }
+
+    async def fake_web_fetch(urls: list[str], **_kwargs) -> dict:
+        return {
+            "ok": True,
+            "budget_spent_usd": 0.0,
+            "documents": [
+                document(
+                    urls[0],
+                    source="spider",
+                    ok=True,
+                    title="РемСтрой — Zoon",
+                    markdown="- 5,0 **Анна** 10 мая 2025 Всё сделали аккуратно и в срок.\n",
+                )
+            ],
+        }
+
+    monkeypatch.setattr(profile_flow, "serp_impl", fake_serp)
+    monkeypatch.setattr(reviews_flow, "serp_impl", fake_serp)
+    monkeypatch.setattr(reviews_flow, "yandex_maps", fake_ym)
+    monkeypatch.setattr(reviews_flow, "web_fetch", fake_web_fetch)
+
+    res = await reviews_flow.reviews(name="РемСтрой", city="Москва", sources=["yandex", "zoon"])
+    assert res["ok"] is True
+    assert res["sources_used"] == ["yandex-maps", "zoon"]
+    assert res["summary"]["total_reviews"] == 2
+    assert res["summary"]["by_source"] == {"yandex-maps": 1, "zoon": 1}
