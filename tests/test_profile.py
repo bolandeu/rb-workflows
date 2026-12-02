@@ -15,7 +15,7 @@ from rb_workflows.flows import google_maps as gmaps_flow
 from rb_workflows.flows import profile as profile_flow
 from rb_workflows.flows import twogis as twogis_flow
 from rb_workflows.flows import yandex_maps as ymaps_flow
-from rb_workflows.profile_maps import parse_map_document
+from rb_workflows.profile_maps import extract_coordinates, parse_map_document
 from rb_workflows.profile_md import render_profile_markdown
 from rb_workflows.profile_site import (
     extract_anchors,
@@ -234,6 +234,10 @@ def test_checko_and_map_parsers() -> None:
     assert card["reviews_count"] == 87
     assert card["address"] == "Москва, ул. Вавилова, 19"
     assert len(card["reviews"]) == 1
+
+    assert extract_coordinates("https://yandex.ru/maps/org/x/1/?ll=37.705288%2C55.755864") == {"lat": 55.755864, "lon": 37.705288}
+    assert extract_coordinates("https://www.google.com/maps/place/Test/@55.751244,37.618423,17z") == {"lat": 55.751244, "lon": 37.618423}
+    assert extract_coordinates("https://2gis.ru/moscow/firm/1", '{"coordinates":[37.6173,55.7558]}') == {"lat": 55.7558, "lon": 37.6173}
 
 
 @pytest.mark.asyncio

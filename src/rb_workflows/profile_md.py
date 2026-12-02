@@ -139,7 +139,9 @@ def render_profile_markdown(report: dict) -> str:
             out.append(row)
     for addr in contacts.get("addresses") or []:
         hours = f" ({addr['working_hours']})" if addr.get("working_hours") else ""
-        out.append(f"- **Адрес:** {addr.get('address')}{hours}")
+        coords = addr.get("coordinates")
+        coord_txt = f" `[{coords['lat']}, {coords['lon']}]`" if isinstance(coords, dict) else ""
+        out.append(f"- **Адрес:** {addr.get('address')}{coord_txt}{hours}")
     if contacts.get("messengers"):
         out.append("- **Мессенджеры:** " + ", ".join(f"{k}: {v}" for k, v in contacts["messengers"].items() if v))
     if contacts.get("socials"):
@@ -151,13 +153,20 @@ def render_profile_markdown(report: dict) -> str:
     platforms = reputation.get("platforms") or {}
     branches = reputation.get("branches") or []
     if branches:
-        out.append("| Площадка | Название / Филиал | Рейтинг | Отзывы | URL |")
-        out.append("| --- | --- | --- | --- | --- |")
+        out.append("| Площадка | Название / Филиал | Рейтинг | Отзывы | Координаты | URL |")
+        out.append("| --- | --- | --- | --- | --- | --- |")
         for b in branches:
+            c = b.get("coordinates")
+            coord_s = f"`{c['lat']}, {c['lon']}`" if isinstance(c, dict) else "—"
             out.append(
                 f"| {b.get('platform')} | {b.get('name') or '—'} | {b.get('rating') or '—'} | "
-                f"{b.get('reviews_count') or 0} | {b.get('url') or '—'} |"
+                f"{b.get('reviews_count') or 0} | {coord_s} | {b.get('url') or '—'} |"
             )
+    branch_links = reputation.get("branch_links") or []
+    if len(branch_links) > len(branches):
+        out.append(f"- **Все найденные ссылки на филиалы ({len(branch_links)}):**")
+        for bl in branch_links:
+            out.append(f"  - [{bl.get('platform')}] {bl.get('title') or bl.get('url')} — {bl.get('url')}")
     else:
         for pname, card in platforms.items():
             if card:

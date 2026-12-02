@@ -17,7 +17,7 @@ from .profile_site import (
     extract_json_ld,
 )
 
-__all__ = ["parse_map_document"]
+__all__ = ["extract_coordinates", "parse_map_document"]
 
 RATING_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:рейтинг|оценка|rating)\s*[:\-–]?\s*([1-5][.,]\d)", re.IGNORECASE),
@@ -35,6 +35,54 @@ HOURS_RE = re.compile(
     re.IGNORECASE,
 )
 WEBSITE_RE = re.compile(r"https?://(?!yandex\.|2gis\.|google\.|goo\.gl|maps\.app\.goo\.gl)[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s\"'<>]*")
+GMAPS_AT_RE = re.compile(r"@(-?\d{1,2}\.\d{3,8}),(-?\d{1,3}\.\d{3,8})")
+LL_PARAM_RE = re.compile(r"(?:[?&](?:ll|m|pt)=)(-?\d{1,3}\.\d{3,8})(?:%2C|,)(-?\d{1,2}\.\d{3,8})", re.IGNORECASE)
+JSON_LAT_LON_RE = re.compile(
+    r'"(?:lat|latitude)"\s*:\s*(-?\d{1,2}\.\d{3,8})\s*,\s*"(?:lon|lng|longitude)"\s*:\s*(-?\d{1,3}\.\d{3,8})',
+    re.IGNORECASE,
+)
+JSON_LON_LAT_RE = re.compile(
+    r'"(?:lon|lng|longitude)"\s*:\s*(-?\d{1,3}\.\d{3,8})\s*,\s*"(?:lat|latitude)"\s*:\s*(-?\d{1,2}\.\d{3,8})',
+    re.IGNORECASE,
+)
+JSON_COORDS_ARRAY_RE = re.compile(
+    r'"coordinates"\s*:\s*\[\s*(-?\d{1,3}\.\d{3,8})\s*,\s*(-?\d{1,2}\.\d{3,8})\s*\]',
+    re.IGNORECASE,
+)
+
+
+def _valid_coords(lat: float, lon: float) -> dict | None:
+    if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and (abs(lat) > 0.01 or abs(lon) > 0.01):
+        return {"lat": round(lat, 6), "lon": round(lon, 6)}
+    return None
+
+
+def extract_coordinates(url: str, html: str = "", ld_objects: list[dict] | None = None) -> dict | None:
+    """Extract `{"lat", "lon"}` from JSON-LD `geo`, map URLs (`@lat,lon`, `ll=lon,lat`), or embedded HTML JSON."""
+    for obj in ld_objects or []:
+        geo = obj.get("geo")
+        if isinstance(geo, dict):
+            try:
+                lat = float(str(geo.get("latitude")).replace(",", "."))
+                lon = float(str(geo.get("longitude")).replace(",", "."))
+                if coords := _valid_coords(lat, lon):
+                    return coords
+            except (TypeError, ValueError):
+                pass
+    if (m := GMAPS_AT_RE.search(url)) and (coords := _valid_coords(float(m.group(1)), float(m.group(2)))):
+        return coords
+    # Yandex Maps (`ll=lon,lat`) and 2GIS (`m=lon,lat`) put longitude first
+    if (m := LL_PARAM_RE.search(url)) and (coords := _valid_coords(float(m.group(2)), float(m.group(1)))):
+        return coords
+    if html:
+        if (m := JSON_LAT_LON_RE.search(html)) and (coords := _valid_coords(float(m.group(1)), float(m.group(2)))):
+            return coords
+        if (m := JSON_LON_LAT_RE.search(html)) and (coords := _valid_coords(float(m.group(2)), float(m.group(1)))):
+            return coords
+        # GeoJSON / Yandex Maps `"coordinates": [lon, lat]`
+        if (m := JSON_COORDS_ARRAY_RE.search(html)) and (coords := _valid_coords(float(m.group(2)), float(m.group(1)))):
+            return coords
+    return None
 
 
 def _parse_float(value: object) -> float | None:
@@ -215,13 +263,17 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
     if not reviews and body:
         reviews = _extract_reviews_from_text(body)
 
+    final_url = str(doc.get("final_url") or url)
+    coordinates = extract_coordinates(final_url, html, ld_objects)
+
     return {
         "platform": platform,
-        "url": doc.get("final_url") or url,
+        "url": final_url,
         "name": name,
         "rating": rating,
         "reviews_count": reviews_count,
         "address": address,
+        "coordinates": coordinates,
         "working_hours": working_hours,
         "phones": phones[:10],
         "website": website,

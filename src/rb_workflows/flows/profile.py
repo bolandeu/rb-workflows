@@ -618,6 +618,7 @@ async def discover_external_urls(
 ) -> dict:
     """Use `serp` to find missing Checko and up to `max_branches` Yandex Maps, 2GIS, and Google Maps card URLs."""
     discovered: dict[str, list[str]] = {}
+    all_branch_links: list[dict] = []
     tried: list[dict] = []
     cost_rub = 0.0
     label = (company_name or legal_name or domain or "").strip()
@@ -666,9 +667,12 @@ async def discover_external_urls(
                 dedup_key = _branch_dedup_key(platform, canon)
                 if dedup_key not in seen_keys:
                     seen_keys.add(dedup_key)
-                    found_urls.append(canon)
-                if len(found_urls) >= limit:
-                    break
+                    if platform != "checko":
+                        all_branch_links.append(
+                            {"platform": platform, "url": canon, "title": row.get("title")}
+                        )
+                    if len(found_urls) < limit:
+                        found_urls.append(canon)
             if found_urls:
                 tried.append({"platform": platform, "query": query, "ok": True, "urls": found_urls})
                 break
@@ -676,7 +680,7 @@ async def discover_external_urls(
         if found_urls:
             discovered[platform] = found_urls
 
-    return {"urls": discovered, "tried": tried, "cost_rub": round(cost_rub, 4)}
+    return {"urls": discovered, "branch_links": all_branch_links, "tried": tried, "cost_rub": round(cost_rub, 4)}
 
 
 @task
@@ -829,6 +833,7 @@ def _build_deterministic_profile(
     site_data: dict | None,
     checko_data: dict | None,
     maps_data: dict[str, list[dict]],
+    branch_links: list[dict],
     mentions_data: dict | None,
     onpage_data: dict | None,
     hint_name: str | None,
@@ -863,6 +868,7 @@ def _build_deterministic_profile(
                 "rating": card.get("rating"),
                 "reviews_count": card.get("reviews_count"),
                 "address": card.get("address"),
+                "coordinates": card.get("coordinates"),
                 "working_hours": card.get("working_hours"),
                 "categories": card.get("categories") or [],
                 "photos": card.get("photos") or [],
@@ -885,6 +891,7 @@ def _build_deterministic_profile(
                 addresses.append(
                     {
                         "address": card["address"],
+                        "coordinates": card.get("coordinates"),
                         "working_hours": card.get("working_hours"),
                         "source_url": card.get("url"),
                     }
@@ -995,6 +1002,7 @@ def _build_deterministic_profile(
         "reputation": {
             "platforms": platforms,
             "branches": branches,
+            "branch_links": branch_links,
             "mentions": list((mentions_data or {}).get("mentions") or []),
             "summary": {"pros": [], "cons": []},
         },
@@ -1068,6 +1076,7 @@ async def profile(
         site_data = stored_raw.get("site_data")
         checko_data = stored_raw.get("checko_data")
         maps_data = stored_raw.get("maps_data") or {"yandex-maps": [], "2gis": [], "google-maps": []}
+        branch_links = stored_raw.get("branch_links") or []
         mentions_data = stored_raw.get("mentions_data")
         onpage_data = stored_raw.get("onpage_data")
         discovery_tried = stored_raw.get("discovery_tried") or []
@@ -1112,6 +1121,7 @@ async def profile(
             if key in enabled and not explicit_urls[key]
         ]
         discovery_tried = []
+        branch_links = []
         if discover and missing and any((domain, effective_name, effective_legal, effective_inn)):
             found = await discover_external_urls(
                 domain=domain,
@@ -1125,6 +1135,7 @@ async def profile(
             )
             spent_rub += float(found.get("cost_rub") or 0.0)
             discovery_tried = list(found.get("tried") or [])
+            branch_links = list(found.get("branch_links") or [])
             for key, urls_list in (found.get("urls") or {}).items():
                 explicit_urls[key] = list(urls_list)
 
@@ -1203,6 +1214,7 @@ async def profile(
                     "site_data": site_data,
                     "checko_data": checko_data,
                     "maps_data": maps_data,
+                    "branch_links": branch_links,
                     "mentions_data": mentions_data,
                     "onpage_data": onpage_data,
                     "discovery_tried": discovery_tried,
@@ -1215,6 +1227,7 @@ async def profile(
         site_data=site_data,
         checko_data=checko_data,
         maps_data=maps_data,
+        branch_links=branch_links,
         mentions_data=mentions_data,
         onpage_data=onpage_data,
         hint_name=name,
