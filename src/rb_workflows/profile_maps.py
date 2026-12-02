@@ -86,6 +86,18 @@ def extract_coordinates(url: str, html: str = "", ld_objects: list[dict] | None 
     return None
 
 
+GENERIC_PLATFORM_NAMES = frozenset({"яндекс карты", "яндекс.карты", "2гис", "google maps", "google карты"})
+
+
+def _clean_card_name(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = re.split(r"\s+[—–|\-]\s+(?:Яндекс|2ГИС|Google)", raw.strip())[0].strip()
+    if not cleaned or cleaned.lower().replace("\u00a0", " ") in GENERIC_PLATFORM_NAMES:
+        return None
+    return cleaned
+
+
 def _parse_float(value: object) -> float | None:
     if isinstance(value, (int, float)):
         num = float(value)
@@ -197,7 +209,7 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
 
     for obj in ld_objects:
         if not name and isinstance(obj.get("name"), str):
-            name = obj["name"].strip() or None
+            name = _clean_card_name(obj["name"])
         agg = obj.get("aggregateRating")
         if isinstance(agg, dict):
             rating = rating or _parse_float(agg.get("ratingValue"))
@@ -264,9 +276,7 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
                 )
 
     if not name:
-        raw_title = str(doc.get("h1") or doc.get("title") or "").strip()
-        if raw_title:
-            name = re.split(r"\s+[—–|\-]\s+(?:Яндекс|2ГИС|Google)", raw_title)[0].strip() or raw_title
+        name = _clean_card_name(str(doc.get("h1") or "")) or _clean_card_name(str(doc.get("title") or ""))
 
     if rating is None:
         for pat in RATING_PATTERNS:

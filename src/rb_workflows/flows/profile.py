@@ -440,13 +440,15 @@ def _remaining(budget_usd: float | None, spent: float) -> float | None:
 
 def _compact_page(doc: dict, role: str) -> dict:
     page_url = str(doc.get("final_url") or doc.get("url") or "")
+    # Prefer `markdown` (main content without header/menu boilerplate) over raw `text`
+    content = str(doc.get("markdown") or doc.get("text") or "").strip()
     return {
         "url": page_url,
         "role": role,
         "title": doc.get("title"),
         "h1": doc.get("h1"),
         "description": doc.get("description"),
-        "text": (doc.get("text") or doc.get("markdown") or "")[:MAX_PAGE_TEXT_FOR_LLM],
+        "text": content[:MAX_PAGE_TEXT_FOR_LLM],
         "images": extract_page_content_images(
             page_url, str(doc.get("html") or ""), markdown=str(doc.get("markdown") or "")
         ),
@@ -615,6 +617,24 @@ async def fetch_site_pages(
     }
 
 
+def _matches_brand(label: str, domain: str | None, title: str | None, url: str) -> bool:
+    """Filter out unrelated competitor cards from the tail of SERP results."""
+    haystack = f"{title or ''} {url}".lower().replace("ё", "е")
+    tokens = [
+        tok
+        for tok in re.findall(r"[а-яa-z0-9]{4,}", label.lower().replace("ё", "е"))
+        if tok not in {"ооо", "компания", "группа", "логистика", "логистикс", "торговый", "центр", "сервис"}
+    ]
+    if domain:
+        stem = domain.split(".")[0].lower()
+        if len(stem) >= 4:
+            tokens.append(stem)
+    if not tokens:
+        return True
+    # Match prefix (first 4+ chars) to handle Russian declensions / transliteration overlaps
+    return any(tok[:5] in haystack for tok in tokens)
+
+
 @task
 async def discover_external_urls(
     *,
@@ -678,7 +698,7 @@ async def discover_external_urls(
                 dedup_key = _branch_dedup_key(platform, canon)
                 if dedup_key not in seen_keys:
                     seen_keys.add(dedup_key)
-                    if platform != "checko":
+                    if platform != "checko" and _matches_brand(label, domain, row.get("title"), canon):
                         all_branch_links.append(
                             {"platform": platform, "url": canon, "title": row.get("title")}
                         )
