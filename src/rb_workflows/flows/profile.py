@@ -844,7 +844,9 @@ async def discover_external_urls(
                 dedup_key = _branch_dedup_key(platform, canon)
                 if dedup_key not in seen_keys:
                     seen_keys.add(dedup_key)
-                    if platform != "checko" and _matches_brand(label, domain, row.get("title"), canon):
+                    if platform != "checko":
+                        if not _matches_brand(label, domain, row.get("title"), canon):
+                            continue
                         all_branch_links.append(
                             {"platform": platform, "url": canon, "title": row.get("title")}
                         )

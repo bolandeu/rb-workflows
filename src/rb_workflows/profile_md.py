@@ -49,8 +49,16 @@ def render_profile_markdown(report: dict) -> str:
     if conflicts or gaps:
         out.append("## Проверка (конфликты и пробелы)")
         for item in conflicts:
-            vals = "; ".join(f"`{v.get('value')}` ({v.get('source')})" for v in item.get("values") or [])
-            out.append(f"- **Конфликт `{item.get('field')}`:** {vals}")
+            parts = []
+            for v in item.get("values") or []:
+                val, src = v.get("value"), v.get("source")
+                if val and src:
+                    parts.append(f"`{val}` ({src})")
+                elif val:
+                    parts.append(f"`{val}`")
+                elif src:
+                    parts.append(str(src))
+            out.append(f"- **Конфликт `{item.get('field')}`:** {'; '.join(parts)}")
         for gap in gaps:
             out.append(f"- **Пробел:** {gap}")
         out.append("")
