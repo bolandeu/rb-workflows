@@ -444,3 +444,54 @@ def test_profile_cli_submit_and_raw(monkeypatch, tmp_path, capsys) -> None:
     assert submitted["ok"] is True
     assert submitted["task_id"].startswith("local:profile:")
     assert submitted["kind"] == "profile"
+
+
+def test_yandex_and_review_site_parsers() -> None:
+    from rb_workflows.profile_maps import _extract_yandex_reviews, parse_review_site_document
+
+    ym_text = (
+        "115 отзывов По умолчанию Персонал · 78% положительный 30 отзывов Чистота · 11% отрицательный 21 отзыв "
+        "Игорь Козырев Знаток города 13 уровня Подписаться 4 июля "
+        "Отличная компания. Никаких задержек. Оформился менее чем за 30 минут. Посмотреть ответ организации "
+        "БурАл Знаток города 10 уровня Подписаться 15 мая 2022 "
+        "Парковка имеется, быстрое оформление документов, столовая нормальная. 6 1 "
+        "Александр П Знаток города 23 уровня Подписаться 20 мая 2023 "
+        "Нормальная парковка, асфальт, документы оформили без проволочек."
+    )
+    revs = _extract_yandex_reviews(ym_text)
+    assert len(revs) == 3
+    assert [r["author"] for r in revs] == ["Игорь Козырев", "БурАл", "Александр П"]
+    assert "6 1" not in revs[1]["text"]
+
+    zoon_doc = document(
+        "https://zoon.ru/msk/org/",
+        source="spider",
+        ok=True,
+        markdown="Рейтинг: 4.5\n- 5,0 **Марианна Перминова** 21 января 2026 Привезли оборудование быстро и без задержек.\n",
+    )
+    zoon_parsed = parse_review_site_document("zoon.ru", "https://zoon.ru/msk/org/", zoon_doc)
+    assert len(zoon_parsed["reviews"]) == 1
+    assert zoon_parsed["reviews"][0]["author"] == "Марианна Перминова"
+    assert zoon_parsed["reviews"][0]["rating"] == 5.0
+
+    dj_doc = document(
+        "https://dreamjob.ru/employers/1",
+        source="spider",
+        ok=True,
+        markdown="Что нравится?\n\nОтличный коллектив и ДМС.\n\nЧто можно улучшить?\n\nДобавить парковку.",
+    )
+    dj_parsed = parse_review_site_document("dreamjob.ru", "https://dreamjob.ru/employers/1", dj_doc)
+    assert len(dj_parsed["reviews"]) == 1
+    assert "Отличный коллектив" in dj_parsed["reviews"][0]["text"]
+    assert "Добавить парковку" in dj_parsed["reviews"][0]["text"]
+
+    ps_doc = document(
+        "https://pravda-sotrudnikov.ru/company/x",
+        source="spider",
+        ok=True,
+        markdown="14:45 16.10.2026\n\nПлюсы в работе\n\nБелая зарплата\n\nОтрицательные стороны\n\nМного переработок по выходным.",
+    )
+    ps_parsed = parse_review_site_document("pravda-sotrudnikov.ru", "https://pravda-sotrudnikov.ru/company/x", ps_doc)
+    assert len(ps_parsed["reviews"]) == 1
+    assert ps_parsed["reviews"][0]["date"] == "16.10.2026"
+    assert "Белая зарплата" in ps_parsed["reviews"][0]["text"]

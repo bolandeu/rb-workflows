@@ -7,6 +7,7 @@ JSON-LD, or markdown/text returned by `web-fetch`.
 # ruff: noqa: RUF001 — Cyrillic patterns for Russian map cards (Yandex Maps, 2GIS, Google Maps).
 from __future__ import annotations
 
+import html as html_lib
 import re
 
 from .profile_site import (
@@ -17,7 +18,7 @@ from .profile_site import (
     extract_json_ld,
 )
 
-__all__ = ["extract_coordinates", "parse_map_document"]
+__all__ = ["extract_coordinates", "parse_map_document", "parse_review_site_document"]
 
 RATING_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:рейтинг|оценка|rating)\s*[:\-–]?\s*([1-5][.,]\d)", re.IGNORECASE),
@@ -92,8 +93,9 @@ GENERIC_PLATFORM_NAMES = frozenset({"яндекс карты", "яндекс.к�
 def _clean_card_name(raw: str | None) -> str | None:
     if not raw:
         return None
-    cleaned = re.split(r"\s+[—–|\-]\s+(?:Яндекс|2ГИС|Google)", raw.strip())[0].strip()
-    if not cleaned or cleaned.lower().replace("\u00a0", " ") in GENERIC_PLATFORM_NAMES:
+    unescaped = html_lib.unescape(raw).replace("\u00a0", " ").strip()
+    cleaned = re.split(r"\s+[—–|\-]\s+(?:Яндекс|2ГИС|Google)", unescaped)[0].strip()
+    if not cleaned or cleaned.lower() in GENERIC_PLATFORM_NAMES:
         return None
     return cleaned
 
@@ -120,14 +122,32 @@ def _parse_int(value: object) -> int | None:
     return None
 
 
-YANDEX_REVIEW_RE = re.compile(
-    r"(?P<author>[А-ЯЁа-яёA-Za-z0-9_.\- ]{2,40}?)\s+(?:Знаток города[^\n]{0,30}?\s+)?Подписаться\s+"
-    r"(?P<date>\d{1,2}\s+[а-яё]+(?:\s+\d{4})?)\s+"
-    r"(?P<text>.+?)(?=\s+(?:Посмотреть ответ организации|Посмотреть все \d+ отзыв|Написать отзыв|Оцените это место)|$)",
-    re.DOTALL,
+YANDEX_ANCHOR_RE = re.compile(
+    r"(?:Знаток города\s+\d+\s+уровня\s+)?Подписаться\s+(?P<date>\d{1,2}\s+[а-яё]+(?:\s+\d{4})?)\s+",
+    re.IGNORECASE,
+)
+YANDEX_TAIL_STOP_RE = re.compile(
+    r"\s*(?:Посмотреть ответ организации|Посмотреть все \d+ отзыв|Написать отзыв|Оцените это место|Ещё отзывы|Похожие места).*$",
+    re.DOTALL | re.IGNORECASE,
+)
+YANDEX_ASPECT_CHIP_RE = re.compile(
+    r"^.*(?:положительный|отрицательный)\s+\d+\s+отзыв(?:ов|а)?\s+",
+    re.IGNORECASE,
 )
 TWOGIS_DATE_REVIEW_RE = re.compile(
-    r"(?P<date>\d{1,2}\s+[а-яё]+\s+\d{4})\s*\n+(?P<text>[^\n]{25,1200})",
+    r"(?P<date>\d{1,2}\s+[а-яё]+\s+\d{4})(?:,\s*отредактирован)?\s*(?:\n+|\s{2,})(?P<text>[^\n]{15,1500})",
+    re.IGNORECASE,
+)
+ZOON_REVIEW_RE = re.compile(
+    r"-\s+(?P<rating>[1-5][.,]\d)\s+\*\*(?P<author>[^*\n]{2,60})\*\*\s+(?P<date>\d{1,2}\s+[а-яё]+(?:\s+\d{4})?)\s+(?P<text>[^\n]{15,1500})",
+    re.IGNORECASE,
+)
+DREAMJOB_REVIEW_RE = re.compile(
+    r"Что нравится\?\s*\n+(?P<pros>[^\n]{5,1000})(?:\s*\n+Что можно улучшить\?\s*\n+(?P<cons>[^\n]{5,1000}))?",
+    re.IGNORECASE,
+)
+PRAVDA_REVIEW_RE = re.compile(
+    r"(?P<date>\d{2}\.\d{2}\.\d{4})\s*\n+Плюсы в работе\s*\n+(?P<pros>[^\n]{2,800})\s*\n+Отрицательные стороны\s*\n+(?P<cons>[^\n]{5,1500})",
     re.IGNORECASE,
 )
 AD_NOISE_RE = re.compile(
@@ -137,27 +157,69 @@ AD_NOISE_RE = re.compile(
 )
 
 
-def _extract_yandex_reviews(body: str, *, limit: int = 30) -> list[dict]:
-    """Extract structured reviews (author, date, text) from Yandex Maps card text."""
+def _split_author_from_tail(segment: str) -> tuple[str, str]:
+    """Split `<prev review text> [likes dislikes] [Посмотреть ответ организации] <next author>` into `(prev_text, author)`."""
+    if "Посмотреть ответ организации" in segment:
+        prev_part, author_part = segment.rsplit("Посмотреть ответ организации", 1)
+        return prev_part.strip(), author_part.strip()
+    # Otherwise, Yandex separates reviews without owner reply with optional like/dislike counts (`6 1`) + Author Name
+    m = re.search(r"(?:[.!?…)]|\b\d{1,3}(?:\s+\d{1,3})?)\s+([А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9_.\- ]{1,38})$", segment)
+    if m:
+        author = m.group(1).strip()
+        prev_part = segment[: m.start(1)].strip()
+        return prev_part, author
+    return segment.strip(), ""
+
+
+def _clean_yandex_author(raw: str) -> str | None:
+    cleaned = YANDEX_ASPECT_CHIP_RE.sub("", raw.strip())
+    cleaned = re.sub(r"^.*?\bПо умолчанию\s+", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^(?:[A-ZА-ЯЁ]\s+)+", "", cleaned)
+    cleaned = re.sub(r"^\d+\s+", "", cleaned).strip(" \t\r\n·•-")
+    if not cleaned or len(cleaned) > 50:
+        return None
+    return cleaned
+
+
+def _extract_yandex_reviews(body: str, *, limit: int = 60) -> list[dict]:
+    """Extract all structured reviews (author, date, text) from Yandex Maps overview or `/reviews/` text."""
     reviews: list[dict] = []
     seen: set[str] = set()
     start_m = re.search(r"\d+\s+отзыв(?:ов|а)?\s+По умолчанию", body, re.IGNORECASE)
     chunk = body[start_m.end() :] if start_m else body
-    for part in re.split(r"Посмотреть ответ организации", chunk):
-        m = YANDEX_REVIEW_RE.search(part)
-        if not m:
-            continue
-        text = re.sub(r"\s+", " ", m.group("text")).strip(" \t\r\n0123456789")
-        if len(text) < 15 or AD_NOISE_RE.search(text):
+    matches = list(YANDEX_ANCHOR_RE.finditer(chunk))
+    if not matches:
+        return reviews
+
+    authors: list[str | None] = []
+    bodies: list[str] = []
+
+    # First author precedes matches[0]
+    first_prefix = chunk[: matches[0].start()]
+    authors.append(_clean_yandex_author(first_prefix[-120:]))
+
+    for idx, m in enumerate(matches):
+        raw_after = chunk[m.end() : matches[idx + 1].start()] if idx + 1 < len(matches) else chunk[m.end() :]
+        if idx + 1 < len(matches):
+            rev_text, next_author = _split_author_from_tail(raw_after)
+            bodies.append(rev_text)
+            authors.append(_clean_yandex_author(next_author))
+        else:
+            bodies.append(YANDEX_TAIL_STOP_RE.sub("", raw_after).strip())
+
+    for m, author, raw_text in zip(matches, authors, bodies, strict=False):
+        text = YANDEX_TAIL_STOP_RE.sub("", raw_text)
+        text = re.sub(r"(?:\s+\d{1,3}){1,2}$", "", text.strip())
+        text = re.sub(r"\s+", " ", text).strip()
+        if len(text) < 12 or AD_NOISE_RE.search(text):
             continue
         key = text[:80].lower()
         if key in seen:
             continue
         seen.add(key)
-        author = re.sub(r"^(?:[A-ZА-ЯЁ]\s+)+", "", m.group("author").strip()).strip()
         reviews.append(
             {
-                "author": author or None,
+                "author": author,
                 "rating": None,
                 "date": m.group("date").strip(),
                 "text": text[:1500],
@@ -168,13 +230,13 @@ def _extract_yandex_reviews(body: str, *, limit: int = 30) -> list[dict]:
     return reviews
 
 
-def _extract_2gis_reviews(body: str, *, limit: int = 30) -> list[dict]:
+def _extract_2gis_reviews(body: str, *, limit: int = 60) -> list[dict]:
     """Extract only real dated reviews from 2GIS `/tab/reviews` text, never page headers or ads."""
     reviews: list[dict] = []
     seen: set[str] = set()
     for m in TWOGIS_DATE_REVIEW_RE.finditer(body):
         text = re.sub(r"\s+", " ", m.group("text")).strip()
-        if len(text) < 20 or AD_NOISE_RE.search(text):
+        if len(text) < 15 or AD_NOISE_RE.search(text):
             continue
         key = text[:80].lower()
         if key in seen:
@@ -184,6 +246,96 @@ def _extract_2gis_reviews(body: str, *, limit: int = 30) -> list[dict]:
         if len(reviews) >= limit:
             break
     return reviews
+
+
+def parse_review_site_document(source: str, url: str, doc: dict, *, limit: int = 30) -> dict:
+    """Extract rating, review count, and review texts from third-party review sites (Zoon, DreamJob, etc.)."""
+    html = str(doc.get("html") or "")
+    markdown = str(doc.get("markdown") or "")
+    text = str(doc.get("text") or "")
+    body = markdown or text
+    ld_objects = extract_json_ld(html) if html else []
+
+    rating: float | None = None
+    reviews_count: int | None = None
+    reviews: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(author: str | None, rev_rating: float | None, date: str | None, rev_text: str) -> None:
+        cleaned = re.sub(r"\s+", " ", rev_text).strip()
+        if len(cleaned) < 15 or AD_NOISE_RE.search(cleaned):
+            return
+        key = cleaned[:80].lower()
+        if key in seen or len(reviews) >= limit:
+            return
+        seen.add(key)
+        reviews.append(
+            {
+                "author": author.strip() if isinstance(author, str) and author.strip() else None,
+                "rating": rev_rating,
+                "date": date.strip() if isinstance(date, str) and date.strip() else None,
+                "text": cleaned[:1500],
+            }
+        )
+
+    for obj in ld_objects:
+        agg = obj.get("aggregateRating")
+        if isinstance(agg, dict):
+            rating = rating or _parse_float(agg.get("ratingValue"))
+            reviews_count = reviews_count or _parse_int(agg.get("reviewCount") or agg.get("ratingCount"))
+        if isinstance(obj.get("review"), list):
+            for rev in obj["review"]:
+                if not isinstance(rev, dict):
+                    continue
+                rev_text = str(rev.get("reviewBody") or rev.get("description") or "").strip()
+                author = rev.get("author")
+                author_name = author.get("name") if isinstance(author, dict) else (str(author) if author else None)
+                rev_rating = rev.get("reviewRating")
+                rating_val = _parse_float(rev_rating.get("ratingValue")) if isinstance(rev_rating, dict) else None
+                _add(author_name, rating_val, str(rev.get("datePublished") or "") or None, rev_text)
+
+    if "zoon.ru" in source and markdown:
+        for m in ZOON_REVIEW_RE.finditer(markdown):
+            _add(m.group("author"), _parse_float(m.group("rating")), m.group("date"), m.group("text"))
+
+    if "dreamjob.ru" in source and body:
+        for m in DREAMJOB_REVIEW_RE.finditer(body):
+            pros = m.group("pros").strip()
+            cons = (m.group("cons") or "").strip()
+            combined = f"Плюсы: {pros}" + (f" | Минусы: {cons}" if cons else "")
+            _add(None, None, None, combined)
+
+    if "pravda-sotrudnikov.ru" in source and body:
+        for m in PRAVDA_REVIEW_RE.finditer(body):
+            pros = m.group("pros").strip()
+            cons = m.group("cons").strip()
+            _add(None, None, m.group("date"), f"Плюсы: {pros} | Минусы: {cons}")
+
+    # Generic fallback for review sites with dated review blocks (Otzovik, Yell, Flamp, Irecommend, etc.)
+    if not reviews and body:
+        for m in TWOGIS_DATE_REVIEW_RE.finditer(body):
+            _add(None, None, m.group("date"), m.group("text"))
+
+    if rating is None:
+        for pat in RATING_PATTERNS:
+            if m := pat.search(body):
+                rating = _parse_float(m.group(1))
+                if rating is not None:
+                    break
+    if reviews_count is None:
+        for pat in REVIEWS_COUNT_PATTERNS:
+            if m := pat.search(body):
+                reviews_count = _parse_int(m.group(1))
+                if reviews_count is not None:
+                    break
+
+    return {
+        "source": source,
+        "url": str(doc.get("final_url") or url),
+        "rating": rating,
+        "reviews_count": reviews_count,
+        "reviews": reviews,
+    }
 
 
 def parse_map_document(platform: str, url: str, doc: dict) -> dict:
@@ -338,6 +490,6 @@ def parse_map_document(platform: str, url: str, doc: dict) -> dict:
         "messengers": messengers,
         "categories": categories[:10],
         "photos": photos[:20],
-        "reviews": reviews[:30],
+        "reviews": reviews[:60],
         "raw_excerpt": body[:12000],
     }

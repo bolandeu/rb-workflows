@@ -32,6 +32,7 @@ from wmill import task, workflow
 
 from .. import cache as cache_store
 from .. import tasks as tasks_module
+from ..profile_maps import parse_review_site_document
 from ..profile_site import (
     MESSENGER_PATTERNS,
     SOCIAL_PATTERNS,
@@ -77,8 +78,16 @@ MENTION_DOMAINS = (
     "prodoctorov.ru",
     "dreamjob.ru",
     "pravda-sotrudnikov.ru",
+    "spravker.ru",
+    "cataloxy.ru",
+    "orgpage.ru",
+    "gmstar.ru",
+    "tulp.ru",
+    "retwork.com",
     "2gis.ru",
 )
+REVIEW_SITE_SKIP_DOMAINS = frozenset({"hh.ru", "2gis.ru"})
+REVIEW_SITE_NOISE_PATH_RE = re.compile(r"/(?:vakansii|vacancy|vacancies|search|salary|zarplaty)/", re.IGNORECASE)
 CORE_SECTION_ORDER = (
     "price",
     "services",
@@ -910,6 +919,8 @@ async def fetch_mentions(
                 continue
             if not any(dom.endswith(md) for md in MENTION_DOMAINS):
                 continue
+            if REVIEW_SITE_NOISE_PATH_RE.search(u):
+                continue
             seen.add(u)
             mentions.append(
                 {
@@ -918,10 +929,40 @@ async def fetch_mentions(
                     "url": u,
                     "title": row.get("title"),
                     "snippet": row.get("snippet"),
+                    "rating": None,
+                    "reviews_count": None,
+                    "reviews": [],
                 }
             )
             if len(mentions) >= 20:
                 break
+
+    # Fetch up to 5 third-party review-site pages (free via `spider`) to extract real review texts
+    fetch_targets: list[tuple[int, str, str]] = []
+    seen_review_domains: set[str] = set()
+    for idx, item in enumerate(mentions):
+        dom = str(item.get("domain") or "")
+        if any(dom.endswith(skip) for skip in REVIEW_SITE_SKIP_DOMAINS):
+            continue
+        if dom in seen_review_domains:
+            continue
+        seen_review_domains.add(dom)
+        fetch_targets.append((idx, dom, str(item["url"])))
+        if len(fetch_targets) >= 5:
+            break
+
+    if fetch_targets:
+        fetched = await web_fetch([u for _, _, u in fetch_targets], proxy=proxy, steps=["spider"])
+        for (idx, dom, target_url), doc in zip(fetch_targets, fetched.get("documents") or [], strict=False):
+            if not doc.get("ok"):
+                continue
+            parsed = parse_review_site_document(dom, target_url, doc)
+            if parsed.get("rating") is not None:
+                mentions[idx]["rating"] = parsed["rating"]
+            if parsed.get("reviews_count") is not None:
+                mentions[idx]["reviews_count"] = parsed["reviews_count"]
+            if parsed.get("reviews"):
+                mentions[idx]["reviews"] = parsed["reviews"]
 
     return {
         "ok": bool(mentions or socials or messengers),

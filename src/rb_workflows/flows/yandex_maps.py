@@ -46,6 +46,26 @@ async def yandex_maps(
             "budget_spent_usd": round(spent, 6),
         }
     card = parse_map_document("yandex_maps", url, doc)
+    # Yandex Maps overview tab shows only 3 preview reviews; `/reviews/` renders ~50 reviews in initial HTML.
+    base_url = card["url"].rstrip("/")
+    if (
+        "/maps/org/" in base_url
+        and not base_url.endswith("/reviews")
+        and ((card.get("reviews_count") or 0) > len(card.get("reviews") or []) or len(card.get("reviews") or []) <= 5)
+    ):
+        reviews_url = f"{base_url}/reviews/"
+        rem = max(0.0, round(budget_usd - spent, 6)) if budget_usd is not None else None
+        rev_fetched = await fetch_yandex_maps_page(reviews_url, budget_usd=rem, proxy=proxy, steps=steps)
+        spent += float(rev_fetched.get("budget_spent_usd") or 0.0)
+        rev_doc = (rev_fetched.get("documents") or [{}])[0]
+        if rev_doc.get("ok"):
+            rev_card = parse_map_document("yandex_maps", reviews_url, rev_doc)
+            if len(rev_card.get("reviews") or []) > len(card.get("reviews") or []):
+                card["reviews"] = rev_card["reviews"]
+            if not card.get("rating") and rev_card.get("rating"):
+                card["rating"] = rev_card["rating"]
+            if not card.get("reviews_count") and rev_card.get("reviews_count"):
+                card["reviews_count"] = rev_card["reviews_count"]
     return {
         "ok": True,
         "platform": "yandex_maps",
