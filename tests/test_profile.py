@@ -1,0 +1,309 @@
+"""Unit and contract tests for `profile`, `checko`, `yandex-maps`, `2gis`, `google-maps`, and site/map parsers."""
+
+# ruff: noqa: RUF001 — Russian fixtures for company profile tests.
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+from rb_workflows import cli, tasks
+from rb_workflows.document import document
+from rb_workflows.flows import checko as checko_flow
+from rb_workflows.flows import google_maps as gmaps_flow
+from rb_workflows.flows import profile as profile_flow
+from rb_workflows.flows import twogis as twogis_flow
+from rb_workflows.flows import yandex_maps as ymaps_flow
+from rb_workflows.profile_maps import parse_map_document
+from rb_workflows.profile_site import (
+    extract_anchors,
+    extract_site_links,
+    is_excluded_url,
+    select_service_links,
+    valid_inn,
+)
+
+HOMEPAGE_HTML = """
+<html>
+<head>
+  <title>РемСтрой — Ремонт квартир под ключ</title>
+  <meta property="og:site_name" content="РемСтрой" />
+  <script type="application/ld+json">
+    {"@type": "LocalBusiness", "name": "РемСтрой", "telephone": "+7 495 123-45-67"}
+  </script>
+</head>
+<body>
+  <header>
+    <nav>
+      <a href="/uslugi">Услуги</a>
+      <a href="/price">Цены и прайс</a>
+      <a href="/about">О компании</a>
+      <a href="/contacts">Контакты</a>
+      <a href="/blog">Блог</a>
+      <a href="/news">Новости</a>
+      <a href="/login">Войти</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Ремонт квартир под ключ в Москве</h1>
+  </main>
+  <footer>
+    <a href="/requisites">Реквизиты</a>
+    <a href="/privacy-policy">Политика конфиденциальности</a>
+    <a href="https://t.me/remstroy_msk">Telegram</a>
+    <a href="https://vk.com/remstroy_msk">VK</a>
+    <p>ООО «РемСтрой» ИНН 7707083893 ОГРН 1027700132195 КПП 773601001</p>
+    <p>Тел: +7 (495) 123-45-67, info@remstroy.ru</p>
+  </footer>
+</body>
+</html>
+"""
+
+SERVICES_HTML = """
+<html><body>
+  <main>
+    <a href="/uslugi/remont-kvartir">Ремонт квартир</a>
+    <a href="/uslugi/remont-vannoy">Ремонт ванной</a>
+    <a href="/uslugi/dizayn-proekt">Дизайн-проект</a>
+    <a href="/uslugi/remont-kvartir-khimki">Ремонт квартир в Химках</a>
+    <a href="/uslugi/remont-kvartir-moskva">Ремонт квартир в Москве</a>
+    <a href="/blog/kak-vybrat-plitku">Как выбрать плитку</a>
+    <a href="/contacts">Контакты</a>
+  </main>
+</body></html>
+"""
+
+PRICE_HTML = """
+<html><body>
+  <table>
+    <tr><th>Услуга</th><th>Ед.</th><th>Цена</th></tr>
+    <tr><td>Косметический ремонт</td><td>м²</td><td>от 6 500 ₽</td></tr>
+    <tr><td>Капитальный ремонт</td><td>м²</td><td>от 12 000 ₽</td></tr>
+  </table>
+</body></html>
+"""
+
+CHECKO_TEXT = """
+ООО «РЕМСТРОЙ»
+Статус: Действующая организация
+Дата регистрации: 12.05.2016
+ИНН: 7707083893
+ОГРН: 1027700132195
+КПП: 773601001
+Генеральный директор: Петров Алексей Сергеевич
+Юридический адрес: 117312, г. Москва, ул. Вавилова, д. 19
+Основной вид деятельности: 43.39 Производство прочих отделочных и завершающих работ
+Уставный капитал: 100 000 руб.
+Среднесписочная численность: 24
+Выручка за 2025: 85 млн руб.
+Чистая прибыль за 2025: 12 млн руб.
+"""
+
+MAP_HTML = """
+<html>
+<head>
+  <title>РемСтрой — Яндекс Карты</title>
+  <script type="application/ld+json">
+    {
+      "@type": "HomeAndConstructionBusiness",
+      "name": "РемСтрой",
+      "aggregateRating": {"ratingValue": "4.9", "reviewCount": 87},
+      "address": {"addressLocality": "Москва", "streetAddress": "ул. Вавилова, 19"},
+      "telephone": "+7 495 123-45-67",
+      "openingHours": "Пн-Сб 09:00-20:00",
+      "review": [
+        {"author": {"name": "Анна"}, "reviewRating": {"ratingValue": 5}, "datePublished": "2026-01-15", "reviewBody": "Отличный ремонт, уложились в срок и смету."}
+      ]
+    }
+  </script>
+</head>
+<body>РемСтрой — рейтинг 4.9, 87 отзывов.</body>
+</html>
+"""
+
+
+def test_site_link_selection_excludes_blog_and_programmatic_geo() -> None:
+    links = extract_site_links("https://remstroy.ru", HOMEPAGE_HTML)
+    menu_urls = [item["url"] for item in links["menu_links"]]
+    assert "https://remstroy.ru/uslugi" in menu_urls
+    assert "https://remstroy.ru/price" in menu_urls
+    assert "https://remstroy.ru/blog" not in menu_urls
+    assert "https://remstroy.ru/news" not in menu_urls
+    assert "https://remstroy.ru/login" not in menu_urls
+    assert links["price_links"] == ["https://remstroy.ru/price"]
+    assert links["key_links"]["requisites"] == "https://remstroy.ru/requisites"
+    assert links["key_links"]["policy"] == "https://remstroy.ru/privacy-policy"
+
+    services = select_service_links(
+        "https://remstroy.ru/uslugi",
+        SERVICES_HTML,
+        existing_urls={"https://remstroy.ru/contacts"},
+        max_services=20,
+    )
+    assert services == [
+        "https://remstroy.ru/uslugi/remont-kvartir",
+        "https://remstroy.ru/uslugi/remont-vannoy",
+        "https://remstroy.ru/uslugi/dizayn-proekt",
+    ]
+    assert is_excluded_url("https://remstroy.ru/blog/post-1")
+    assert is_excluded_url("https://remstroy.ru/uslugi?page=2")
+    assert not is_excluded_url("https://remstroy.ru/files/price-2026.pdf", "Скачать прайс")
+
+
+def test_anchors_inn_validation_and_price_tables() -> None:
+    assert valid_inn("7707083893")
+    assert not valid_inn("7707083890")
+    pages = [
+        {"url": "https://remstroy.ru", "title": "РемСтрой", "html": HOMEPAGE_HTML, "text": "ООО «РемСтрой» ИНН 7707083893 ОГРН 1027700132195 КПП 773601001 +7 (495) 123-45-67 info@remstroy.ru"},
+        {"url": "https://remstroy.ru/price", "title": "Цены", "html": PRICE_HTML, "text": ""},
+    ]
+    anchors = extract_anchors(pages)
+    assert anchors["company_name"] == "РемСтрой"
+    assert anchors["inn"] == "7707083893"
+    assert anchors["ogrn"] == "1027700132195"
+    assert anchors["kpp"] == "773601001"
+    assert "+7 (495) 123-45-67" in anchors["phones"]
+    assert "info@remstroy.ru" in anchors["emails"]
+    assert anchors["messengers"]["telegram"] == "https://t.me/remstroy_msk"
+    assert anchors["socials"]["vk"] == "https://vk.com/remstroy_msk"
+    assert len(anchors["price_rows"]) == 2
+    assert anchors["price_rows"][0]["item"] == "Косметический ремонт"
+
+
+def test_checko_and_map_parsers() -> None:
+    doc = document("https://checko.ru/company/remstroy", source="spider", ok=True, text=CHECKO_TEXT, title="ООО «РЕМСТРОЙ» — Checko")
+    legal = checko_flow.parse_checko_document("https://checko.ru/company/remstroy", doc)
+    assert legal["inn"] == "7707083893"
+    assert legal["ogrn"] == "1027700132195"
+    assert legal["director"] == "Петров Алексей Сергеевич"
+    assert legal["employees"] == 24
+    assert legal["financials"][0]["revenue"] == "85 млн руб."
+
+    map_doc = document("https://yandex.ru/maps/org/remstroy/123/", source="spider", ok=True, html=MAP_HTML, text="РемСтрой рейтинг 4.9")
+    card = parse_map_document("yandex_maps", "https://yandex.ru/maps/org/remstroy/123/", map_doc)
+    assert card["name"] == "РемСтрой"
+    assert card["rating"] == 4.9
+    assert card["reviews_count"] == 87
+    assert card["address"] == "Москва, ул. Вавилова, 19"
+    assert len(card["reviews"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_checko_workflow_resolves_by_inn(monkeypatch) -> None:
+    async def fake_serp(query: str, **_kwargs) -> dict:
+        assert "7707083893" in query
+        return {"ok": True, "results": [{"url": "https://checko.ru/company/remstroy-123"}], "cost": 0.05}
+
+    async def fake_web_fetch(urls: list[str], **_kwargs) -> dict:
+        return {
+            "ok": True,
+            "budget_spent_usd": 0.0,
+            "documents": [document(urls[0], source="spider", ok=True, text=CHECKO_TEXT, title="ООО «РЕМСТРОЙ» — Checko")],
+        }
+
+    monkeypatch.setattr(checko_flow, "serp_impl", fake_serp)
+    monkeypatch.setattr(checko_flow, "web_fetch", fake_web_fetch)
+
+    res = await checko_flow.checko(inn="7707083893")
+    assert res["ok"] is True
+    assert res["url"] == "https://checko.ru/company/remstroy-123"
+    assert res["legal"]["inn"] == "7707083893"
+    assert res["cost_rub"] == 0.05
+
+
+@pytest.mark.asyncio
+async def test_maps_workflows_return_normalized_cards(monkeypatch) -> None:
+    async def fake_web_fetch(urls: list[str], **_kwargs) -> dict:
+        return {
+            "ok": True,
+            "budget_spent_usd": 0.001,
+            "documents": [document(urls[0], source="firecrawl", ok=True, html=MAP_HTML, text="РемСтрой 4.9")],
+        }
+
+    monkeypatch.setattr(ymaps_flow, "web_fetch", fake_web_fetch)
+    monkeypatch.setattr(twogis_flow, "web_fetch", fake_web_fetch)
+    monkeypatch.setattr(gmaps_flow, "web_fetch", fake_web_fetch)
+
+    ym = await ymaps_flow.yandex_maps("https://yandex.ru/maps/org/remstroy/123/")
+    dg = await twogis_flow.twogis("https://2gis.ru/moscow/firm/123")
+    gm = await gmaps_flow.google_maps("https://www.google.com/maps/place/RemStroy")
+    assert (ym["ok"], ym["platform"], ym["card"]["rating"]) == (True, "yandex_maps", 4.9)
+    assert (dg["ok"], dg["platform"], dg["card"]["rating"]) == (True, "2gis", 4.9)
+    assert (gm["ok"], gm["platform"], gm["card"]["rating"]) == (True, "google_maps", 4.9)
+
+
+@pytest.mark.asyncio
+async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None:
+    pages_by_url = {
+        "https://remstroy.ru/": document("https://remstroy.ru/", source="spider", ok=True, html=HOMEPAGE_HTML, text="ООО «РемСтрой» ИНН 7707083893 ОГРН 1027700132195", title="РемСтрой", description="Ремонт квартир"),
+        "https://remstroy.ru/uslugi": document("https://remstroy.ru/uslugi", source="spider", ok=True, html=SERVICES_HTML, text="Услуги ремонта", title="Услуги"),
+        "https://remstroy.ru/price": document("https://remstroy.ru/price", source="spider", ok=True, html=PRICE_HTML, text="Прайс-лист", title="Цены"),
+        "https://remstroy.ru/uslugi/remont-kvartir": document("https://remstroy.ru/uslugi/remont-kvartir", source="spider", ok=True, text="Ремонт квартир от 6500 руб. Этапы: замер, смета, ремонт.", title="Ремонт квартир", h1="Ремонт квартир"),
+        "https://checko.ru/company/remstroy-123": document("https://checko.ru/company/remstroy-123", source="spider", ok=True, text=CHECKO_TEXT, title="ООО «РЕМСТРОЙ» — Checko"),
+        "https://yandex.ru/maps/org/remstroy/123/": document("https://yandex.ru/maps/org/remstroy/123/", source="firecrawl", ok=True, html=MAP_HTML, text="РемСтрой"),
+    }
+
+    async def fake_web_fetch(urls: list[str], **_kwargs) -> dict:
+        docs = [
+            pages_by_url.get(u, document(u, source="spider", ok=True, text=f"Страница {u}", title=u))
+            for u in urls
+        ]
+        return {"ok": True, "budget_spent_usd": 0.0, "documents": docs}
+
+    async def fake_serp(query: str, **_kwargs) -> dict:
+        if "checko.ru" in query:
+            return {"ok": True, "results": [{"url": "https://checko.ru/company/remstroy-123"}], "cost": 0.02}
+        if "yandex.ru/maps" in query:
+            return {"ok": True, "results": [{"url": "https://yandex.ru/maps/org/remstroy/123/"}], "cost": 0.02}
+        return {"ok": False, "results": [], "reason": "empty", "cost": 0.02}
+
+    llm_payload = {
+        "ok": True,
+        "cost_total": 0.015,
+        "data": {
+            "company": {"name": "РемСтрой", "short_description": "Ремонт квартир под ключ", "usps": ["Фиксированная смета"]},
+            "legal": {"short_name": "ООО «РЕМСТРОЙ»", "inn": "7707083893", "status": "Действующая организация"},
+            "offerings": {
+                "categories": ["Ремонт квартир"],
+                "services": [{"name": "Ремонт квартир", "url": "https://remstroy.ru/uslugi/remont-kvartir", "stages": ["Замер", "Смета", "Ремонт"]}],
+                "price_list": [{"category": "Ремонт", "item": "Косметический ремонт", "price": "от 6 500 ₽", "unit": "м²"}],
+            },
+            "contacts": {"phones": ["+7 (495) 123-45-67"], "emails": ["info@remstroy.ru"], "addresses": [], "messengers": {}, "socials": {}},
+            "reputation": {"summary": {"pros": ["Укладываются в срок"], "cons": []}},
+            "conflicts": [],
+            "gaps": ["Карточка 2ГИС не найдена"],
+        },
+    }
+
+    def fake_subprocess_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess(args=["llm"], returncode=0, stdout=json.dumps(llm_payload, ensure_ascii=False), stderr="")
+
+    monkeypatch.setattr(profile_flow, "web_fetch", fake_web_fetch)
+    monkeypatch.setattr(checko_flow, "web_fetch", fake_web_fetch)
+    monkeypatch.setattr(ymaps_flow, "web_fetch", fake_web_fetch)
+    monkeypatch.setattr(profile_flow, "serp_impl", fake_serp)
+    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
+
+    res = await profile_flow.profile("https://remstroy.ru", city="Москва")
+    assert res["ok"] is True
+    assert res["synthesized"] is True
+    assert res["profile"]["company"]["name"] == "РемСтрой"
+    assert res["profile"]["legal"]["inn"] == "7707083893"
+    assert res["profile"]["offerings"]["services"][0]["stages"] == ["Замер", "Смета", "Ремонт"]
+    assert res["profile"]["reputation"]["platforms"]["yandex_maps"]["rating"] == 4.9
+    assert res["profile"]["reputation"]["summary"]["pros"] == ["Укладываются в срок"]
+    assert res["cost"]["usd"] == 0.015
+    assert res["cost"]["rub"] == 0.08
+
+
+def test_profile_cli_submit_and_raw(monkeypatch, tmp_path, capsys) -> None:
+    monkeypatch.setenv("RB_WORKFLOWS_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(tasks, "spawn", lambda _task_id, _base: 99999)
+
+    code = cli.main(["profile", "--url", "https://remstroy.ru", "--raw", "--no-discover", "--submit", "--json"])
+    assert code == 0
+    submitted = json.loads(capsys.readouterr().out)
+    assert submitted["ok"] is True
+    assert submitted["task_id"].startswith("local:profile:")
+    assert submitted["kind"] == "profile"

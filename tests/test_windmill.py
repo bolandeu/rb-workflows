@@ -8,7 +8,7 @@ import json
 import pytest
 
 from rb_workflows import cli
-from rb_workflows.flows import web_fetch, web_search
+from rb_workflows.flows import checko, google_maps, profile, twogis, web_fetch, web_search, yandex_maps
 
 
 def _commands() -> dict:
@@ -23,6 +23,16 @@ def _steps() -> dict[str, list]:
     return {
         "web-fetch": [adapter for _, adapter in web_fetch.ADAPTERS],
         "web-search": [*web_search.SOURCES.values(), web_search._main_text],
+        "profile": [
+            profile.fetch_site_pages,
+            profile.discover_external_urls,
+            profile.fetch_onpage_data,
+            profile.synthesize_profile,
+        ],
+        "checko": [checko.resolve_checko_url, checko.fetch_checko_page],
+        "yandex-maps": [yandex_maps.fetch_yandex_maps_page],
+        "2gis": [twogis.fetch_twogis_page],
+        "google-maps": [google_maps.fetch_google_maps_page],
     }
 
 

@@ -14,13 +14,26 @@ from pathlib import Path
 from typing import NoReturn
 
 from . import cache as cache_store
+from .flows.checko import checko
+from .flows.google_maps import google_maps
+from .flows.profile import profile
+from .flows.twogis import twogis
 from .flows.web_fetch import web_fetch
 from .flows.web_search import web_search
+from .flows.yandex_maps import yandex_maps
 from .version import version
 
 __all__ = ["main", "run"]
 
-WORKFLOWS = {"web-fetch": web_fetch, "web-search": web_search}
+WORKFLOWS = {
+    "web-fetch": web_fetch,
+    "web-search": web_search,
+    "profile": profile,
+    "checko": checko,
+    "yandex-maps": yandex_maps,
+    "2gis": twogis,
+    "google-maps": google_maps,
+}
 # The flags that steer the cache: they are not part of a workflow's input, so they never reach the workflow itself.
 CACHE_FLAGS = ("force", "max_age")
 
@@ -83,11 +96,76 @@ def _add_search_args(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--json", action="store_true", help="the report as JSON (the contract)")
 
 
-WORKFLOW_ARGS = {"web-fetch": _add_fetch_args, "web-search": _add_search_args}
+def _add_checko_args(cmd: argparse.ArgumentParser) -> None:
+    """The input of `checko`: a checko.ru URL or an INN."""
+    cmd.add_argument("--input", help='JSON object with the workflow input, e.g. {"inn": "7707083893"}')
+    cmd.add_argument("--url", help="checko.ru company page URL")
+    cmd.add_argument("--inn", help="Russian INN (10 or 12 digits); resolves the checko.ru URL via serp")
+    cmd.add_argument("--budget-usd", type=float, help="spend ceiling for the run")
+    cmd.add_argument("--proxy", help="proxy for every step (overrides the key's own binding)")
+    cmd.add_argument("--steps", nargs="+", help="limit the web-fetch cascade, e.g. --steps spider firecrawl")
+    cmd.add_argument("--force", action="store_true", help="ignore the stored answer and ask the services again")
+    cmd.add_argument("--max-age", help="the oldest stored answer to accept, e.g. 7d")
+    cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
+
+
+def _add_map_args(cmd: argparse.ArgumentParser) -> None:
+    """The input of a maps workflow (`yandex-maps`, `2gis`, `google-maps`)."""
+    cmd.add_argument("--input", help='JSON object with the workflow input, e.g. {"url": "https://..."}')
+    cmd.add_argument("--url", help="organization card URL")
+    cmd.add_argument("--budget-usd", type=float, help="spend ceiling for the run")
+    cmd.add_argument("--proxy", help="proxy for every step (overrides the key's own binding)")
+    cmd.add_argument("--steps", nargs="+", help="limit the web-fetch cascade, e.g. --steps spider firecrawl")
+    cmd.add_argument("--force", action="store_true", help="ignore the stored answer and ask the services again")
+    cmd.add_argument("--max-age", help="the oldest stored answer to accept, e.g. 7d")
+    cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
+
+
+def _add_profile_args(cmd: argparse.ArgumentParser) -> None:
+    """The input of `profile`: website, Checko, maps, discovery, LLM synthesis, and async submission."""
+    cmd.add_argument("--input", help='JSON object with the workflow input, e.g. {"url": "https://example.ru"}')
+    cmd.add_argument("--url", help="company website URL or domain")
+    cmd.add_argument("--checko", dest="checko_url", help="checko.ru company page URL")
+    cmd.add_argument("--yandex-maps", dest="yandex_maps_url", help="Yandex Maps organization card URL")
+    cmd.add_argument("--2gis", dest="twogis_url", help="2GIS organization card URL")
+    cmd.add_argument("--google-maps", dest="google_maps_url", help="Google Maps organization card URL")
+    cmd.add_argument("--name", help="company or brand name hint")
+    cmd.add_argument("--city", help="city or region hint for external discovery")
+    cmd.add_argument("--inn", help="Russian INN (10 or 12 digits) hint")
+    cmd.add_argument("--sources", help="comma-separated sources: site,checko,yandex-maps,2gis,google-maps")
+    cmd.add_argument("--max-services", type=int, default=20, help="maximum core service pages to fetch (default: 20)")
+    cmd.add_argument("--no-discover", action="store_true", help="do not search for missing Checko/maps URLs via serp")
+    cmd.add_argument("--raw", action="store_true", help="skip LLM synthesis and return deterministic Phase 1 data")
+    cmd.add_argument("--model", help="model override for `llm json` synthesis")
+    cmd.add_argument("--with-onpage", action="store_true", help="also collect technical snapshot via `onpage` CLI")
+    cmd.add_argument("--steps", nargs="+", help="limit the web-fetch cascade, e.g. --steps spider firecrawl")
+    cmd.add_argument("--budget-usd", type=float, help="spend ceiling for the run")
+    cmd.add_argument("--proxy", help="proxy for every step (overrides the key's own binding)")
+    cmd.add_argument("--force", action="store_true", help="ignore the stored answer and ask the services again")
+    cmd.add_argument("--max-age", help="the oldest stored answer to accept, e.g. 7d")
+    cmd.add_argument("--submit", action="store_true", help="place the job and answer with its id at once")
+    cmd.add_argument("--task", metavar="ID", help="read a submitted task: its state, or the report when it is done")
+    cmd.add_argument("--json", action="store_true", help="print the result as JSON (the contract)")
+
+
+WORKFLOW_ARGS = {
+    "web-fetch": _add_fetch_args,
+    "web-search": _add_search_args,
+    "profile": _add_profile_args,
+    "checko": _add_checko_args,
+    "yandex-maps": _add_map_args,
+    "2gis": _add_map_args,
+    "google-maps": _add_map_args,
+}
 # One line each in `wf --help` and in `describe`.
 WORKFLOW_HELP = {
     "web-fetch": "fetch pages through the waterfall of services",
     "web-search": "information on a topic from several search sources",
+    "profile": "public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps",
+    "checko": "fetch and parse a company legal card from checko.ru",
+    "yandex-maps": "fetch and parse an organization card from Yandex Maps",
+    "2gis": "fetch and parse an organization card from 2GIS",
+    "google-maps": "fetch and parse an organization card from Google Maps",
 }
 
 
@@ -303,6 +381,11 @@ Commands:
   highlights bolded words of the snippets and the topic terms (LSI), in the sp shape
   web-fetch fetch pages through the waterfall of services
   web-search information on a topic from several search sources
+  profile   public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps
+  checko    fetch and parse a company legal card from checko.ru
+  yandex-maps fetch and parse an organization card from Yandex Maps
+  2gis      fetch and parse an organization card from 2GIS
+  google-maps fetch and parse an organization card from Google Maps
   task       a submitted job: its state, or the report once it is done
   cache     the answer cache: what it holds, and dropping what is old
   doctor    readiness of this machine: keys, proxies, the workflow engine
@@ -325,6 +408,17 @@ _JSON_OPTION = _param("--json", "boolean", False)
 _FETCH_OPTIONS = [
     _param("--input", "path"),
     _param("--urls", "str", multiple=True),
+    _param("--budget-usd", "float"),
+    _param("--proxy", "str"),
+    _param("--steps", "str", multiple=True),
+    _param("--force", "boolean", False),
+    _param("--max-age", "str"),
+    _JSON_OPTION,
+]
+
+_MAP_OPTIONS = [
+    _param("--input", "path"),
+    _param("--url", "str"),
     _param("--budget-usd", "float"),
     _param("--proxy", "str"),
     _param("--steps", "str", multiple=True),
@@ -379,6 +473,65 @@ DESCRIBE = {
                     _param("--max-age", "str"),
                     _JSON_OPTION,
                 ],
+            },
+            {
+                "name": "profile",
+                "description": "public company profile from website, Checko, Yandex Maps, 2GIS, and Google Maps",
+                "options": [
+                    _param("--input", "path"),
+                    _param("--url", "str"),
+                    _param("--checko", "str"),
+                    _param("--yandex-maps", "str"),
+                    _param("--2gis", "str"),
+                    _param("--google-maps", "str"),
+                    _param("--name", "str"),
+                    _param("--city", "str"),
+                    _param("--inn", "str"),
+                    _param("--sources", "str", "site,checko,yandex-maps,2gis,google-maps"),
+                    _param("--max-services", "int", 20),
+                    _param("--no-discover", "boolean", False),
+                    _param("--raw", "boolean", False),
+                    _param("--model", "str"),
+                    _param("--with-onpage", "boolean", False),
+                    _param("--steps", "str", multiple=True),
+                    _param("--budget-usd", "float"),
+                    _param("--proxy", "str"),
+                    _param("--force", "boolean", False),
+                    _param("--max-age", "str"),
+                    _param("--submit", "boolean", False),
+                    _param("--task", "str"),
+                    _JSON_OPTION,
+                ],
+            },
+            {
+                "name": "checko",
+                "description": "fetch and parse a company legal card from checko.ru by URL or INN",
+                "options": [
+                    _param("--input", "path"),
+                    _param("--url", "str"),
+                    _param("--inn", "str"),
+                    _param("--budget-usd", "float"),
+                    _param("--proxy", "str"),
+                    _param("--steps", "str", multiple=True),
+                    _param("--force", "boolean", False),
+                    _param("--max-age", "str"),
+                    _JSON_OPTION,
+                ],
+            },
+            {
+                "name": "yandex-maps",
+                "description": "fetch and parse an organization card from Yandex Maps",
+                "options": _MAP_OPTIONS,
+            },
+            {
+                "name": "2gis",
+                "description": "fetch and parse an organization card from 2GIS",
+                "options": _MAP_OPTIONS,
+            },
+            {
+                "name": "google-maps",
+                "description": "fetch and parse an organization card from Google Maps",
+                "options": _MAP_OPTIONS,
             },
             {
                 "name": "semantics",
@@ -589,7 +742,15 @@ def main(argv: list[str] | None = None) -> int:
 
 def _workflow(name: str, args: argparse.Namespace) -> int:
     """The command of one workflow: the flags of its own parser, or `--input`, and a human summary unless `--json`."""
-    return _fetch_cmd(args) if name == "web-fetch" else _search_cmd(args)
+    if name == "web-fetch":
+        return _fetch_cmd(args)
+    if name == "web-search":
+        return _search_cmd(args)
+    if name == "checko":
+        return _checko_cmd(args)
+    if name in {"yandex-maps", "2gis", "google-maps"}:
+        return _map_cmd(name, args)
+    return _profile_cmd(args)
 
 
 def _invalid(message: str) -> NoReturn:
@@ -658,6 +819,133 @@ def _search_cmd(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _checko_cmd(args: argparse.Namespace) -> int:
+    """`checko`: fetch and parse a checko.ru company card by URL or INN."""
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "inn": args.inn,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if not payload.get("url") and not payload.get("inn"):
+        _invalid("nothing to fetch: pass --url, --inn, or --input")
+    result = run("checko", payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    legal = result.get("legal") or {}
+    if result["ok"]:
+        print(f"{legal.get('short_name') or result.get('url')} (INN {legal.get('inn') or '-'}) — {legal.get('status') or 'ok'}")
+    else:
+        print(f"checko failed: {result.get('reason')}")
+    return 0 if result["ok"] else 1
+
+
+def _map_cmd(name: str, args: argparse.Namespace) -> int:
+    """`yandex-maps`, `2gis`, `google-maps`: fetch and parse an organization card."""
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if not payload.get("url"):
+        _invalid(f"nothing to fetch: pass --url or --input '{{\"url\": \"https://...\"}}' for {name}")
+    result = run(name, payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    card = result.get("card") or {}
+    if result["ok"]:
+        print(
+            f"{card.get('name') or result.get('url')} — rating {card.get('rating') or '-'} "
+            f"({card.get('reviews_count') or 0} reviews)"
+        )
+    else:
+        print(f"{name} failed: {result.get('reason')}")
+    return 0 if result["ok"] else 1
+
+
+def _profile_cmd(args: argparse.Namespace) -> int:
+    """`profile`: collect a public company profile synchronously, or submit as a background task."""
+    from . import tasks as tasks_module
+
+    if args.task:
+        answer = asyncio.run(tasks_module.get(args.task))
+        if args.json:
+            print(json.dumps(answer, ensure_ascii=False))
+            return 0 if answer.get("ok") else 1
+        print(f"{args.task} — {answer.get('state')}")
+        return 0 if answer.get("ok") else 1
+
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "checko_url": args.checko_url,
+        "yandex_maps_url": args.yandex_maps_url,
+        "twogis_url": args.twogis_url,
+        "google_maps_url": args.google_maps_url,
+        "name": args.name,
+        "city": args.city,
+        "inn": args.inn,
+        "max_services": args.max_services,
+        "model": args.model,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if args.sources:
+        payload["sources"] = [item.strip() for item in args.sources.split(",") if item.strip()]
+    if args.no_discover:
+        payload["discover"] = False
+    if args.raw:
+        payload["synthesize"] = False
+    if args.with_onpage:
+        payload["with_onpage"] = True
+
+    if not any(
+        payload.get(k)
+        for k in ("url", "checko_url", "yandex_maps_url", "twogis_url", "google_maps_url", "name", "inn")
+    ):
+        _invalid("nothing to profile: pass --url, --checko, --yandex-maps, --2gis, --google-maps, --name, --inn, --task, or --input")
+
+    if args.submit:
+        request = {key: value for key, value in payload.items() if key not in CACHE_FLAGS}
+        submitted = asyncio.run(tasks_module.submit("profile", request))
+        if args.json:
+            print(json.dumps(submitted, ensure_ascii=False))
+        else:
+            print(f"submitted {submitted['task_id']} — poll with: {submitted['poll']}")
+        return 0
+
+    result = run("profile", payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    prof = result.get("profile") or {}
+    comp = prof.get("company") or {}
+    legal = prof.get("legal") or {}
+    offerings = prof.get("offerings") or {}
+    print(f"{comp.get('name') or payload.get('url') or 'profile'} (INN {legal.get('inn') or '-'})")
+    print(f"services: {len(offerings.get('services') or [])}, price_list: {len(offerings.get('price_list') or [])}")
+    print(f"conflicts: {len(result.get('conflicts') or [])}, gaps: {len(result.get('gaps') or [])}")
+    cost = result.get("cost") or {}
+    print(f"spent: ${cost.get('usd', 0):.4f}, {cost.get('rub', 0):.2f} RUB", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
 def _fetch_cmd(args: argparse.Namespace) -> int:
     """`web-fetch`: the flags of `_add_fetch_args` build the payload, `--input` merges over them."""
     payload: dict = _payload(args)
@@ -681,6 +969,133 @@ def _fetch_cmd(args: argparse.Namespace) -> int:
         status = "ok" if doc["ok"] else f"{doc['reason']}"
         print(f"{doc['url']} — {status} ({doc['source']}, {len(doc['text'])} chars, ${doc['cost_usd'] or 0:.4f})")
     print(f"spent: ${result['budget_spent_usd']:.4f}", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+def _checko_cmd(args: argparse.Namespace) -> int:
+    """`checko`: fetch and parse a checko.ru company card by URL or INN."""
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "inn": args.inn,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if not payload.get("url") and not payload.get("inn"):
+        _invalid("nothing to fetch: pass --url, --inn, or --input")
+    result = run("checko", payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    legal = result.get("legal") or {}
+    if result["ok"]:
+        print(f"{legal.get('short_name') or result.get('url')} (INN {legal.get('inn') or '-'}) — {legal.get('status') or 'ok'}")
+    else:
+        print(f"checko failed: {result.get('reason')}")
+    return 0 if result["ok"] else 1
+
+
+def _map_cmd(name: str, args: argparse.Namespace) -> int:
+    """`yandex-maps`, `2gis`, `google-maps`: fetch and parse an organization card."""
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if not payload.get("url"):
+        _invalid(f"nothing to fetch: pass --url or --input '{{\"url\": \"https://...\"}}' for {name}")
+    result = run(name, payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    card = result.get("card") or {}
+    if result["ok"]:
+        print(
+            f"{card.get('name') or result.get('url')} — rating {card.get('rating') or '-'} "
+            f"({card.get('reviews_count') or 0} reviews)"
+        )
+    else:
+        print(f"{name} failed: {result.get('reason')}")
+    return 0 if result["ok"] else 1
+
+
+def _profile_cmd(args: argparse.Namespace) -> int:
+    """`profile`: collect a public company profile synchronously, or submit as a background task."""
+    from . import tasks as tasks_module
+
+    if args.task:
+        answer = asyncio.run(tasks_module.get(args.task))
+        if args.json:
+            print(json.dumps(answer, ensure_ascii=False))
+            return 0 if answer.get("ok") else 1
+        print(f"{args.task} — {answer.get('state')}")
+        return 0 if answer.get("ok") else 1
+
+    payload: dict = _payload(args)
+    flags = {
+        "url": args.url,
+        "checko_url": args.checko_url,
+        "yandex_maps_url": args.yandex_maps_url,
+        "twogis_url": args.twogis_url,
+        "google_maps_url": args.google_maps_url,
+        "name": args.name,
+        "city": args.city,
+        "inn": args.inn,
+        "max_services": args.max_services,
+        "model": args.model,
+        "budget_usd": args.budget_usd,
+        "proxy": args.proxy,
+        "steps": args.steps,
+        "force": args.force,
+        "max_age": args.max_age,
+    }
+    payload |= {key: value for key, value in flags.items() if value is not None}
+    if args.sources:
+        payload["sources"] = [item.strip() for item in args.sources.split(",") if item.strip()]
+    if args.no_discover:
+        payload["discover"] = False
+    if args.raw:
+        payload["synthesize"] = False
+    if args.with_onpage:
+        payload["with_onpage"] = True
+
+    if not any(
+        payload.get(k)
+        for k in ("url", "checko_url", "yandex_maps_url", "twogis_url", "google_maps_url", "name", "inn")
+    ):
+        _invalid("nothing to profile: pass --url, --checko, --yandex-maps, --2gis, --google-maps, --name, --inn, --task, or --input")
+
+    if args.submit:
+        request = {key: value for key, value in payload.items() if key not in CACHE_FLAGS}
+        submitted = asyncio.run(tasks_module.submit("profile", request))
+        if args.json:
+            print(json.dumps(submitted, ensure_ascii=False))
+        else:
+            print(f"submitted {submitted['task_id']} — poll with: {submitted['poll']}")
+        return 0
+
+    result = run("profile", payload)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    prof = result.get("profile") or {}
+    comp = prof.get("company") or {}
+    legal = prof.get("legal") or {}
+    offerings = prof.get("offerings") or {}
+    print(f"{comp.get('name') or payload.get('url') or 'profile'} (INN {legal.get('inn') or '-'})")
+    print(f"services: {len(offerings.get('services') or [])}, price_list: {len(offerings.get('price_list') or [])}")
+    print(f"conflicts: {len(result.get('conflicts') or [])}, gaps: {len(result.get('gaps') or [])}")
+    cost = result.get("cost") or {}
+    print(f"spent: ${cost.get('usd', 0):.4f}, {cost.get('rub', 0):.2f} RUB", file=sys.stderr)
     return 0 if result["ok"] else 1
 
 

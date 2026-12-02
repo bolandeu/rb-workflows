@@ -53,7 +53,11 @@ __all__ = [
 
 APP = "rb-workflows"
 STORES = ("local", "arsenkin")
-KINDS: dict[str, str] = {"top": "rb_workflows.top:collect", "semantics": "rb_workflows.semantics:collect"}
+KINDS: dict[str, str] = {
+    "top": "rb_workflows.top:collect",
+    "semantics": "rb_workflows.semantics:collect",
+    "profile": "rb_workflows.flows.profile:collect",
+}
 # How a kind turns the service's own payload into the report the caller sees; filled by the modules that own the kind.
 REPORTS: dict[str, Callable[[dict], dict]] = {}
 

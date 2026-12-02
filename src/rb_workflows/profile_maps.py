@@ -1,0 +1,202 @@
+"""Shared deterministic parser for map/directory cards (Yandex Maps, 2GIS, Google Maps).
+
+Extracts rating, review count, address, working hours, phones, website, categories, and review texts from HTML,
+JSON-LD, or markdown/text returned by `web-fetch`.
+"""
+
+# ruff: noqa: RUF001 — Cyrillic patterns for Russian map cards (Yandex Maps, 2GIS, Google Maps).
+from __future__ import annotations
+
+import re
+
+from .profile_site import PHONE_RE, _normalize_phone, extract_json_ld
+
+__all__ = ["parse_map_document"]
+
+RATING_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:рейтинг|оценка|rating)\s*[:\-–]?\s*([1-5][.,]\d)", re.IGNORECASE),
+    re.compile(r"\b([1-5][.,]\d)\s*(?:/\s*5|из\s*5|★|⭐)", re.IGNORECASE),
+)
+REVIEWS_COUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(\d[\d\s\u00a0]{0,7})\s*(?:отзыв(?:ов|а)?|оценок|оценки|reviews?)\b", re.IGNORECASE),
+)
+ADDRESS_RE = re.compile(r"(?:адрес|address)\s*[:\-–]?\s*([^\n]{8,180})", re.IGNORECASE)
+HOURS_RE = re.compile(
+    r"(?:режим работы|часы работы|время работы|график работы|открыто|ежедневно|пн[\s–-]+(?:пт|сб|вс))[^\n]{0,120}",
+    re.IGNORECASE,
+)
+WEBSITE_RE = re.compile(r"https?://(?!yandex\.|2gis\.|google\.|goo\.gl|maps\.app\.goo\.gl)[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s\"'<>]*")
+
+
+def _parse_float(value: object) -> float | None:
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return round(num, 2) if 0.0 < num <= 5.0 else None
+    if isinstance(value, str):
+        try:
+            num = float(value.replace(",", ".").strip())
+            return round(num, 2) if 0.0 < num <= 5.0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_int(value: object) -> int | None:
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        digits = re.sub(r"\D", "", value)
+        return int(digits) if digits else None
+    return None
+
+
+def _extract_reviews_from_text(text: str, *, limit: int = 30) -> list[dict]:
+    """Extract plausible review paragraphs from plain text or markdown when JSON-LD has none."""
+    reviews: list[dict] = []
+    seen: set[str] = set()
+    for block in re.split(r"\n{2,}", text):
+        cleaned = re.sub(r"\s+", " ", block).strip()
+        if len(cleaned) < 50 or len(cleaned) > 1200:
+            continue
+        if any(
+            skip in cleaned.lower()
+            for skip in ("cookie", "политика конфиденциальности", "пользовательское соглашение", "войти", "скачать приложение")
+        ):
+            continue
+        key = cleaned[:80].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        reviews.append({"author": None, "rating": None, "date": None, "text": cleaned})
+        if len(reviews) >= limit:
+            break
+    return reviews
+
+
+def parse_map_document(platform: str, url: str, doc: dict) -> dict:
+    """Turn a fetched map card document into a normalized structure for `wf <platform>` and `wf profile`."""
+    html = str(doc.get("html") or "")
+    text = str(doc.get("text") or "")
+    markdown = str(doc.get("markdown") or "")
+    body = text or markdown
+    ld_objects = extract_json_ld(html) if html else []
+
+    name: str | None = None
+    rating: float | None = None
+    reviews_count: int | None = None
+    address: str | None = None
+    working_hours: str | None = None
+    phones: list[str] = []
+    website: str | None = None
+    categories: list[str] = []
+    reviews: list[dict] = []
+
+    for obj in ld_objects:
+        if not name and isinstance(obj.get("name"), str):
+            name = obj["name"].strip() or None
+        agg = obj.get("aggregateRating")
+        if isinstance(agg, dict):
+            rating = rating or _parse_float(agg.get("ratingValue"))
+            reviews_count = reviews_count or _parse_int(agg.get("reviewCount") or agg.get("ratingCount"))
+        addr = obj.get("address")
+        if not address:
+            if isinstance(addr, str) and addr.strip():
+                address = addr.strip()
+            elif isinstance(addr, dict):
+                parts = [
+                    str(addr.get(k)).strip()
+                    for k in ("addressLocality", "streetAddress", "addressRegion")
+                    if addr.get(k)
+                ]
+                if parts:
+                    address = ", ".join(parts)
+        tel = obj.get("telephone")
+        if isinstance(tel, str):
+            norm = _normalize_phone(tel)
+            if norm not in phones:
+                phones.append(norm)
+        elif isinstance(tel, list):
+            for item in tel:
+                if isinstance(item, str):
+                    norm = _normalize_phone(item)
+                    if norm not in phones:
+                        phones.append(norm)
+        if not website and isinstance(obj.get("url"), str) and WEBSITE_RE.match(obj["url"]):
+            website = obj["url"]
+        if not working_hours and isinstance(obj.get("openingHours"), str):
+            working_hours = obj["openingHours"]
+        elif not working_hours and isinstance(obj.get("openingHours"), list):
+            working_hours = "; ".join(str(x) for x in obj["openingHours"] if x)
+        obj_type = obj.get("@type")
+        if isinstance(obj_type, str) and obj_type not in {"Thing", "WebPage", "BreadcrumbList"} and obj_type not in categories:
+            categories.append(obj_type)
+        if isinstance(obj.get("review"), list):
+            for rev in obj["review"]:
+                if not isinstance(rev, dict):
+                    continue
+                rev_text = str(rev.get("reviewBody") or rev.get("description") or "").strip()
+                if not rev_text:
+                    continue
+                author = rev.get("author")
+                author_name = author.get("name") if isinstance(author, dict) else (str(author) if author else None)
+                rev_rating = rev.get("reviewRating")
+                rating_val = _parse_float(rev_rating.get("ratingValue")) if isinstance(rev_rating, dict) else None
+                reviews.append(
+                    {
+                        "author": author_name,
+                        "rating": rating_val,
+                        "date": rev.get("datePublished"),
+                        "text": rev_text[:1200],
+                    }
+                )
+
+    if not name:
+        raw_title = str(doc.get("h1") or doc.get("title") or "").strip()
+        if raw_title:
+            name = re.split(r"\s+[—–|\-]\s+(?:Яндекс|2ГИС|Google)", raw_title)[0].strip() or raw_title
+
+    if rating is None:
+        for pat in RATING_PATTERNS:
+            if m := pat.search(body):
+                rating = _parse_float(m.group(1))
+                if rating is not None:
+                    break
+
+    if reviews_count is None:
+        for pat in REVIEWS_COUNT_PATTERNS:
+            if m := pat.search(body):
+                reviews_count = _parse_int(m.group(1))
+                if reviews_count is not None:
+                    break
+
+    if not address and (m := ADDRESS_RE.search(body)):
+        address = m.group(1).strip(" .,;")
+
+    if not working_hours and (m := HOURS_RE.search(body)):
+        working_hours = re.sub(r"\s+", " ", m.group(0)).strip(" .,;")
+
+    for raw_phone in PHONE_RE.findall(body):
+        norm = _normalize_phone(raw_phone)
+        if norm not in phones:
+            phones.append(norm)
+
+    if not website and (m := WEBSITE_RE.search(body)):
+        website = m.group(0).rstrip(".,;)\"'")
+
+    if not reviews and body:
+        reviews = _extract_reviews_from_text(body)
+
+    return {
+        "platform": platform,
+        "url": doc.get("final_url") or url,
+        "name": name,
+        "rating": rating,
+        "reviews_count": reviews_count,
+        "address": address,
+        "working_hours": working_hours,
+        "phones": phones[:10],
+        "website": website,
+        "categories": categories[:10],
+        "reviews": reviews[:30],
+        "raw_excerpt": body[:12000],
+    }
