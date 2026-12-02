@@ -32,6 +32,8 @@ from wmill import task, workflow
 from .. import cache as cache_store
 from .. import tasks as tasks_module
 from ..profile_site import (
+    MESSENGER_PATTERNS,
+    SOCIAL_PATTERNS,
     extract_anchors,
     extract_documents_and_interactive,
     extract_language_versions,
@@ -696,31 +698,44 @@ async def fetch_mentions(
     city: str | None = None,
     proxy: str | None = None,
 ) -> dict:
-    """Collect review-site mentions (Flamp, Zoon, Otzovik, Yell, ProDoctorov) and hh.ru employer profile via `serp`."""
+    """Sweep Yandex top-30 & Google top-20 SERP for socials/messengers, review sites (Zoon, Flamp, etc.), and hh.ru."""
     label = (company_name or legal_name or domain or "").strip()
     if not label:
-        return {"ok": False, "mentions": [], "cost_rub": 0.0, "reason": "no_label"}
+        return {"ok": False, "mentions": [], "socials": {}, "messengers": {}, "cost_rub": 0.0, "reason": "no_label"}
     city_part = f" {city.strip()}" if city and city.strip() else ""
     mentions: list[dict] = []
+    socials: dict[str, str] = {}
+    messengers: dict[str, str] = {}
     seen: set[str] = set()
     cost_rub = 0.0
 
-    for kind, query in (
-        ("reviews", f'"{label}"{city_part} отзывы'),
-        ("hh", f'site:hh.ru/employer "{label}"'),
-    ):
-        res = await serp_impl(query, top=10, engine="yandex", proxy=proxy)
+    sweep_queries = (
+        ("brand_ya", f'"{label}"{city_part}', "yandex", 30),
+        ("brand_go", f'"{label}"{city_part}', "google", 20),
+        ("reviews", f'"{label}"{city_part} отзывы', "yandex", 10),
+        ("hh", f'site:hh.ru/employer "{label}"', "yandex", 10),
+    )
+    for kind, query, engine, top in sweep_queries:
+        res = await serp_impl(query, top=top, engine=engine, proxy=proxy)
         cost_rub += float(res.get("cost") or 0.0)
         if not res.get("ok"):
             continue
         for row in res.get("results") or []:
             u = str(row.get("url") or "")
             dom = str(row.get("domain") or "").lower().removeprefix("www.")
-            if not u or u in seen:
+            if not u:
+                continue
+            for sk, pattern in SOCIAL_PATTERNS:
+                if sk not in socials and (found := pattern.search(u)):
+                    socials[sk] = found.group(0).rstrip(".,;)\"'")
+            for mk, pattern in MESSENGER_PATTERNS:
+                if mk not in messengers and (found := pattern.search(u)):
+                    messengers[mk] = found.group(0).rstrip(".,;)\"'")
+            if u in seen:
                 continue
             if kind == "hh" and "hh.ru" not in dom:
                 continue
-            if kind == "reviews" and not any(dom.endswith(md) for md in MENTION_DOMAINS):
+            if not any(dom.endswith(md) for md in MENTION_DOMAINS):
                 continue
             seen.add(u)
             mentions.append(
@@ -732,10 +747,16 @@ async def fetch_mentions(
                     "snippet": row.get("snippet"),
                 }
             )
-            if len(mentions) >= 15:
+            if len(mentions) >= 20:
                 break
 
-    return {"ok": bool(mentions), "mentions": mentions, "cost_rub": round(cost_rub, 4)}
+    return {
+        "ok": bool(mentions or socials or messengers),
+        "mentions": mentions,
+        "socials": socials,
+        "messengers": messengers,
+        "cost_rub": round(cost_rub, 4),
+    }
 
 
 @task
@@ -851,6 +872,10 @@ def _build_deterministic_profile(
     phones = list(anchors.get("phones") or [])
     socials = dict(anchors.get("socials") or {})
     messengers = dict(anchors.get("messengers") or {})
+    for sk, sv in ((mentions_data or {}).get("socials") or {}).items():
+        socials.setdefault(sk, sv)
+    for mk, mv in ((mentions_data or {}).get("messengers") or {}).items():
+        messengers.setdefault(mk, mv)
     maps_photos: list[dict] = []
     addresses: list[dict] = []
     seen_addresses: set[str] = set()

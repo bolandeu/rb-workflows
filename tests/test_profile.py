@@ -239,6 +239,14 @@ def test_checko_and_map_parsers() -> None:
     assert extract_coordinates("https://yandex.ru/maps/org/x/1/?ll=37.705288%2C55.755864") == {"lat": 55.755864, "lon": 37.705288}
     assert extract_coordinates("https://www.google.com/maps/place/Test/@55.751244,37.618423,17z") == {"lat": 55.751244, "lon": 37.618423}
     assert extract_coordinates("https://2gis.ru/moscow/firm/1", '{"coordinates":[37.6173,55.7558]}') == {"lat": 55.7558, "lon": 37.6173}
+    ym_hours_doc = document(
+        "https://yandex.ru/maps/org/x/1/",
+        source="spider",
+        ok=True,
+        text="Время работы Закрыто до 09:00 График Исправить неточность Как добраться Авиамоторная 1,2 км",
+    )
+    ym_parsed = parse_map_document("yandex_maps", "https://yandex.ru/maps/org/x/1/", ym_hours_doc)
+    assert ym_parsed["working_hours"] == "Время работы Закрыто до 09:00"
 
 
 @pytest.mark.asyncio
@@ -360,7 +368,7 @@ async def test_profile_full_pipeline_with_discovery_and_llm(monkeypatch) -> None
     assert res["profile"]["reputation"]["platforms"]["yandex_maps"]["rating"] == 4.9
     assert res["profile"]["reputation"]["summary"]["pros"] == ["Укладываются в срок"]
     assert res["cost"]["usd"] == 0.017
-    assert res["cost"]["rub"] == 0.14
+    assert res["cost"]["rub"] == 0.18
     md = render_profile_markdown(res)
     assert "# РемСтрой" in md
     assert "7707083893" in md
