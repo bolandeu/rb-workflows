@@ -582,8 +582,9 @@ def _remaining(budget_usd: float | None, spent: float) -> float | None:
 
 def _compact_page(doc: dict, role: str) -> dict:
     page_url = str(doc.get("final_url") or doc.get("url") or "")
-    # Prefer `markdown` (main content without header/menu boilerplate) over raw `text`
-    content = str(doc.get("markdown") or doc.get("text") or "").strip()
+    # Prefer `markdown` (main content without header/menu boilerplate) and strip decorative image tags
+    raw_content = str(doc.get("markdown") or doc.get("text") or "")
+    content = re.sub(r"!\[[^\]]*\]\([^)\s]+\)\s*", "", raw_content).strip()
     return {
         "url": page_url,
         "role": role,

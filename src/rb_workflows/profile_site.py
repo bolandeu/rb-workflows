@@ -87,7 +87,10 @@ LEGAL_NAME_RE = re.compile(
 )
 PHONE_RE = re.compile(r"(?:\+7|8)[\s\-()]*(?:\d[\s\-()]*){10}")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-PRICE_CELL_RE = re.compile(r"(?:от\s*)?\d[\d\s\u00a0]{1,10}\s*(?:₽|руб\.?|р\.|тыс\.?|\$|€)", re.IGNORECASE)
+PRICE_CELL_RE = re.compile(
+    r"(?:от\s*)?\d[\d\s\u00a0.,]{0,12}\s*(?:₽|руб\.?|р\.|тыс\.?|USD|EUR|CNY|юан[а-яё]*|\$|€|%)",
+    re.IGNORECASE,
+)
 
 SOCIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("vk", re.compile(r"https?://(?:www\.|m\.)?vk\.com/[A-Za-z0-9_.-]+", re.IGNORECASE)),
@@ -730,11 +733,12 @@ def extract_json_ld(html: str) -> list[dict]:
     return objects
 
 
-def extract_price_rows(html: str, source_url: str, *, limit: int = 100) -> list[dict]:
-    """Extract structured price rows from HTML tables whose cells contain currency/price markers."""
+def extract_price_rows(html: str, source_url: str, *, markdown: str = "", is_price_page: bool = False, limit: int = 100) -> list[dict]:
+    """Extract structured price rows from HTML tables and (on price pages) div-based markdown line pairs."""
     parser = _LinkAndMetaParser()
     parser.feed(html or "")
     rows: list[dict] = []
+    seen_items: set[str] = set()
     for table in parser.tables:
         for row in table:
             if len(row) < 2:
@@ -743,8 +747,9 @@ def extract_price_rows(html: str, source_url: str, *, limit: int = 100) -> list[
             if price_idx is None:
                 continue
             item = row[0] if price_idx != 0 else (row[1] if len(row) > 1 else "")
-            if not item or len(item) < 2:
+            if not item or len(item) < 2 or item in seen_items:
                 continue
+            seen_items.add(item)
             unit = row[price_idx - 1] if price_idx >= 2 else None
             rows.append(
                 {
@@ -757,6 +762,34 @@ def extract_price_rows(html: str, source_url: str, *, limit: int = 100) -> list[
             )
             if len(rows) >= limit:
                 return rows
+
+    # Fallback for div-based price grids (common on Elementor/Tilda): consecutive non-empty lines where line[i+1] is a price
+    if is_price_page and markdown and len(rows) < limit:
+        clean_md = MD_IMAGE_RE.sub("", markdown)
+        lines = [line.strip() for line in clean_md.splitlines() if line.strip() and not line.strip().startswith("#")]
+        idx = 0
+        while idx + 1 < len(lines) and len(rows) < limit:
+            name_line, val_line = lines[idx], lines[idx + 1]
+            if (
+                2 <= len(name_line) <= 100
+                and len(val_line) <= 120
+                and not PRICE_CELL_RE.search(name_line)
+                and (PRICE_CELL_RE.search(val_line) or "по запросу" in val_line.lower())
+                and name_line not in seen_items
+            ):
+                seen_items.add(name_line)
+                rows.append(
+                    {
+                        "category": None,
+                        "item": name_line,
+                        "price": val_line,
+                        "unit": None,
+                        "source_url": source_url,
+                    }
+                )
+                idx += 2
+                continue
+            idx += 1
     return rows
 
 
@@ -804,7 +837,14 @@ def extract_anchors(pages: list[dict]) -> dict:
                     and obj["name"].strip()
                 ):
                     company_name = obj["name"].strip()
-            price_rows.extend(extract_price_rows(html, url))
+            price_rows.extend(
+                extract_price_rows(
+                    html,
+                    url,
+                    markdown=markdown,
+                    is_price_page=(page.get("role") == "price" or bool(PRICE_RE.search(url))),
+                )
+            )
 
         if not company_name and page.get("title"):
             company_name = str(page["title"]).split("|")[0].split("—")[0].split("-")[0].strip() or None
